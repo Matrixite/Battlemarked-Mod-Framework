@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.41-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.42-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,14 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.42 — Custom Starting Decks
+
+Enable **Starting Decks** in F10 > Mods (House Rules must be running), then open the new **Decks** tab. At the main menu select a saved character with the arrows, use **Refresh** and search the loaded card catalog, add/remove card slots (including duplicates), and press **Save starting deck**. Repeat for different characters. **Use normal deck next adventure** removes only that character's saved preference. Cards from all loaded, non-developer definitions are candidates, but the native card registry must confirm every exact ID/GUID before application. If card assets have not loaded at the main menu, visit a disposable local game, return to the menu and refresh; the catalog retains managed previews during the running process.
+
+The feature defaults off, works without Developer mode or Hero Forms enabled, and stores separate per-character choices across restarts. Preferences are snapshotted when starting a **new local solo campaign**, then replace the native starter hand once in the native fresh recorded-hero creation path. The chosen hand must fit native capacity, or the enabled Hand Size limit (maximum 30 slots). Existing backpack cards remain unchanged. If a selected card is not registered or the deck does not fit, BMF keeps the native inventory rather than partially applying the deck. A custom deck successfully applied to the original hero is also used by that hero's first-board automated Starting Form; ordinary manual transforms and later carry-over use the existing enemy deck behavior. Cards dependent on a particular hero's native abilities may still be unsuitable for other forms.
+
+Changing preferences or disabling Starting Decks does not rewrite an existing inventory, refresh a resumed save or reset cards gained on later boards. Windows compilation and actual native deck application/catalog coverage are pending; use disposable local campaigns.
 
 ## v0.6.41 — Automatic Starting Form relocation
 

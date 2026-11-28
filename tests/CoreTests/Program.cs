@@ -555,6 +555,48 @@ startingRun.Observe("session-c", "campaign", "scenario", "run-c", "step1", 0);
 Check(startingRun.CanRelocate(startingA), "subsequent new adventure permits relocation");
 Console.WriteLine("PASS: nearest reachable starting-form placement and one-move budget.");
 
+// Custom deck preferences preserve exact ordered card slots and character identity.
+string deckDir = Path.Combine(Path.GetTempPath(), "bmf-starting-decks-" + Guid.NewGuid().ToString("N"));
+try
+{
+    string path = Path.Combine(deckDir, "starting-decks.json");
+    var decks = new StartingDeckStore(path);
+    var strike = new StartingDeckCard { CardId = "CardA", CardGuid = "guid-a", Name = "Strike" };
+    var heal = new StartingDeckCard { CardId = "CardB", CardGuid = "guid-b", Name = "Heal" };
+    var firstDeck = new StartingDeckAssignment { CharacterKey = startingA, HeroName = "A",
+        Cards = new[] { strike, heal, strike } };
+    decks.Set(firstDeck);
+    decks.Set(new StartingDeckAssignment { CharacterKey = startingB, HeroName = "B", Cards = new[] { heal } });
+    firstDeck.Cards[0].Name = "Mutated caller";
+    var loaded = new StartingDeckStore(path);
+    var savedDeck = loaded.Get(startingA);
+    Check(savedDeck.Cards.Length == 3 && savedDeck.Cards[0].Name == "Strike" &&
+        savedDeck.Cards[1].Key == heal.Key && savedDeck.Cards[2].Key == strike.Key, "ordered deck preserves duplicate cards");
+    savedDeck.Cards[0].Name = "Mutated reader";
+    Check(loaded.Get(startingA).Cards[0].Name == "Strike", "saved deck snapshot cannot mutate repository");
+    Check(loaded.Get(startingB).Cards.Length == 1 && loaded.Get(startingB).Cards[0].Key == heal.Key, "different heroes get independent decks");
+    bool invalidDeckRejected = false;
+    try { loaded.Set(new StartingDeckAssignment { CharacterKey = startingA, HeroName = "A", Cards = Array.Empty<StartingDeckCard>() }); }
+    catch (InvalidDataException) { invalidDeckRejected = true; }
+    Check(invalidDeckRejected && loaded.Get(startingA).Cards.Length == 3, "empty deck fails closed and preserves existing choice");
+    invalidDeckRejected = false;
+    try { loaded.Set(new StartingDeckAssignment { CharacterKey = startingA, HeroName = "A",
+        Cards = Enumerable.Repeat(heal, StartingDeckStore.MaxCards + 1).ToArray() }); }
+    catch (InvalidDataException) { invalidDeckRejected = true; }
+    Check(invalidDeckRejected, "oversized deck rejected");
+    loaded.Clear(startingA);
+    var clearedDeck = new StartingDeckStore(path);
+    Check(clearedDeck.Get(startingA) == null && clearedDeck.Get(startingB) != null, "clear one deck only");
+    File.WriteAllText(path, "invalid JSON");
+    invalidDeckRejected = false;
+    try { _ = new StartingDeckStore(path); } catch (System.Text.Json.JsonException) { invalidDeckRejected = true; }
+    Check(invalidDeckRejected && File.ReadAllText(path) == "invalid JSON", "corrupt custom preferences fail closed");
+}
+finally { if (Directory.Exists(deckDir)) Directory.Delete(deckDir, true); }
+Check(MenuModuleVisibility.IsTabVisible("Starting Decks", false, true, false, false, false, true), "deck tab independent of hero forms and developer mode");
+Check(!MenuModuleVisibility.IsTabVisible("Starting Decks", true, true, true, true, true, false), "deck tab hidden when disabled");
+Console.WriteLine("PASS: starting deck preferences and independent tab visibility.");
+
 internal sealed class TestStartingFormTerrain : IStartingFormTerrain
 {
     internal readonly HashSet<(int,int)> Free = new();

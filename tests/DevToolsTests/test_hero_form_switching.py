@@ -45,7 +45,7 @@ class HeroFormSwitchingTests(unittest.TestCase):
     def test_switch_deck_cannot_overwrite_original_hero_inventory(self):
         cards = (SRC / "HeroFormCards.cs").read_text()
         handler = (SRC / "HeroForms.cs").read_text()
-        self.assertIn("HeroFormCards.Arm(live, state, helper, piece, original, registered)", handler)
+        self.assertIn("HeroFormCards.Arm(live, state, helper, piece, original, registered, command.StartingKey)", handler)
         self.assertIn('RootInventory = Native(Get(root, "inventory"), inventoryType)', cards)
         spawn = cards[cards.index("private static void ApplySpawnDeck"):]
         self.assertIn("SameNative(current, ticket.RootInventory)", spawn)

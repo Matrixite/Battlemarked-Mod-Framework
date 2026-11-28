@@ -376,6 +376,7 @@ internal sealed class HouseRules : BattlemarkedModule
             RecurringCards.Attach(ctx);
             HandSize.Attach(ctx);
             EnemyMover.Attach(ctx);
+            StartingDecks.Attach(ctx);
             // Capture the currently ticking desktop board interaction handler.
             // Read-only; no patch changes normal mouse input or game rules.
             try
@@ -1229,6 +1230,7 @@ internal sealed class HouseRules : BattlemarkedModule
     public override void OnSceneChanged(SceneInfo info) => SyncScene(info.Handle, info.Name);
     public override void OnUpdate()
     {
+        StartingDecks.Tick();
         HeroStartingForms.Tick();
         if (Plugin.Instance?.HeroFormsEnabled != true) HeroForms.Cancel();
         if (Plugin.Instance?.HeroFormsEnabled != true) HeroFormPersistence.Clear();
@@ -1261,5 +1263,5 @@ internal sealed class HouseRules : BattlemarkedModule
         }
         catch (Exception ex) { ctx.Log.LogWarning("House rules report: " + ex.Message); }
     }
-    public override void OnStop() { EnemyMover.Stop(); HeroForms.Stop(); RecurringCards.Stop(); HandSize.Stop(); debugCardRegistries.Clear(); debugSpawnContexts.Clear(); debugBoardHandler = null; health?.CancelForTransition("Module stopped"); LoseScope("module stopped"); if (ReferenceEquals(running, this)) { running = null; model = null; } Write(); health?.Write(); }
+    public override void OnStop() { StartingDecks.Stop(); EnemyMover.Stop(); HeroForms.Stop(); RecurringCards.Stop(); HandSize.Stop(); debugCardRegistries.Clear(); debugSpawnContexts.Clear(); debugBoardHandler = null; health?.CancelForTransition("Module stopped"); LoseScope("module stopped"); if (ReferenceEquals(running, this)) { running = null; model = null; } Write(); health?.Write(); }
 }

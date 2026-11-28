@@ -23,7 +23,8 @@ internal static class StartingFormMenu
     private static DateTime nextRefresh;
     private static bool ready;
     internal static string Status { get; private set; } = "Waiting for the main menu.";
-    internal static bool IsOpen => CaptureAllowed && Plugin.Instance?.HeroFormsEnabled == true && menuState != null && menuState.Pointer != IntPtr.Zero;
+    internal static bool IsMenuActive => CaptureAllowed && menuState != null && menuState.Pointer != IntPtr.Zero;
+    internal static bool IsOpen => IsMenuActive && Plugin.Instance?.HeroFormsEnabled == true;
     internal static bool NeedsRefresh => IsOpen && !ready && DateTime.UtcNow >= nextRefresh;
     internal static IReadOnlyList<HeroStartingForms.Choice> Heroes => heroes;
     internal static IReadOnlyList<Monster> Monsters => monsters;
@@ -139,7 +140,7 @@ internal static class StartingFormMenu
     }
     private static Menu ReadMenu()
     {
-        if (!IsOpen) throw new InvalidOperationException("Main menu is no longer active.");
+        if (!IsMenuActive) throw new InvalidOperationException("Main menu is no longer active.");
         var model = Cast(Call(menuState, "get_MainMenuModel"), menuModelType);
         if (model == null) throw new InvalidOperationException("Waiting for the main menu to finish loading.");
         var storage = Cast(Call(model, "get_CharacterSheetsStorage"), storageType);
@@ -180,6 +181,15 @@ internal static class StartingFormMenu
         for (int i = result.Count - 1; i >= 0; i--)
             if (duplicates.Contains(result[i].Key)) result.RemoveAt(i);
         return result;
+    }
+
+    // Starter deck selection shares the same read-only native saved hero
+    // identities, independently of whether the Hero Forms feature is on.
+    internal static List<HeroStartingForms.Choice> ReadDeckHeroes()
+    {
+        if (!IsMenuActive) return new List<HeroStartingForms.Choice>();
+        try { return ReadHeroes(ReadMenu()); }
+        catch { return new List<HeroStartingForms.Choice>(); }
     }
 
     private static UObject MenuConfig()

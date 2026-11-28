@@ -345,7 +345,7 @@ internal static class HeroForms
             // record by replacement ID. Verify that record before requesting a
             // switch rather than accidentally recording the intermediate form.
             var original = HeroFormPersistence.RequireOriginalHero(state, piece);
-            string deckStatus = HeroFormCards.Arm(live, state, helper, piece, original, registered);
+            string deckStatus = HeroFormCards.Arm(live, state, helper, piece, original, registered, command.StartingKey);
             HeroFormPersistence.Arm(live, state, helper, piece, original, registered, command.Automatic);
             // Keep owner, Players team and real sheet. Native transformation
             // manages despawn, turn queue, form record, card/trait rules and events.

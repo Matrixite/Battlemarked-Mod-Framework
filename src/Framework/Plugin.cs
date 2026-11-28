@@ -36,6 +36,7 @@ public sealed class Plugin : BasePlugin
     internal bool HeroFormsEnabled => menu?.HeroFormsEnabled == true;
     internal bool RecurringCardsEnabled => menu?.RecurringCardsEnabled == true;
     internal bool HandSizeEnabled => menu?.HandSizeEnabled == true;
+    internal bool StartingDecksEnabled => menu?.StartingDecksEnabled == true;
     internal int MaxHandSize => menu?.MaxHandSize ?? HandSizePolicy.Default;
     internal string GameVersion => gameVersion;
     internal string SceneName => lastScene?.Name ?? "unknown";

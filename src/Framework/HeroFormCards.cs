@@ -26,6 +26,7 @@ internal static class HeroFormCards
         internal ulong Owner;
         internal string Sheet, FormKey, FormName;
         internal DateTime Expires;
+        internal bool CustomStartingDeck;
         internal readonly List<object> CardIds = new();
     }
 
@@ -128,7 +129,7 @@ internal static class HeroFormCards
     // Validate the selected form's real registered deck before the original
     // hero is despawned. The catalog is the game's PieceDefinition.Cards,
     // not a name match over all loaded CardDefinitions or guessed abilities.
-    internal static string Arm(LevelEditor.Context context, object state, object helper, object original, object root, UObject definition)
+    internal static string Arm(LevelEditor.Context context, object state, object helper, object original, object root, UObject definition, string startingKey = null)
     {
         if (Call(definition, "get_PlayerControllable") is not bool normalHero)
             throw new InvalidOperationException("Form control type unavailable.");
@@ -153,19 +154,27 @@ internal static class HeroFormCards
         };
         if (ticket.SourceId < 0 || string.IsNullOrWhiteSpace(ticket.Sheet))
             throw new InvalidOperationException("Original hero identity unavailable for enemy deck.");
-        var lookup = Exact(registry.GetType(), "GetCardDefinition", false, cardType, cardIdType);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        void Add(object value) => AddRegisteredCard(value, registry, lookup, ticket, seen);
-        var cards = Call(definition, "get_Cards");
-        if (cards != null)
+        if (StartingDecks.TryGetStartingOverride(state, original, startingKey, registry, out var customIds))
         {
-            var cardList = cards.GetType();
-            if (Call(cards, "get_Count") is not int count || count < 0 || count > MaxCards)
-                throw new InvalidOperationException("Enemy card list exceeds the verified scan bound.");
-            var item = Exact(cardList, "get_Item", false, cardType, typeof(int));
-            for (int i = 0; i < count; i++) Add(item.Invoke(cards, new object[] { i }));
+            ticket.CustomStartingDeck = true;
+            ticket.CardIds.AddRange(customIds);
         }
-        ReadSequentialCards(definition, Add);
+        else
+        {
+            var lookup = Exact(registry.GetType(), "GetCardDefinition", false, cardType, cardIdType);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            void Add(object value) => AddRegisteredCard(value, registry, lookup, ticket, seen);
+            var cards = Call(definition, "get_Cards");
+            if (cards != null)
+            {
+                var cardList = cards.GetType();
+                if (Call(cards, "get_Count") is not int count || count < 0 || count > MaxCards)
+                    throw new InvalidOperationException("Enemy card list exceeds the verified scan bound.");
+                var item = Exact(cardList, "get_Item", false, cardType, typeof(int));
+                for (int i = 0; i < count; i++) Add(item.Invoke(cards, new object[] { i }));
+            }
+            ReadSequentialCards(definition, Add);
+        }
         if (ticket.CardIds.Count == 0)
         {
             ctx.Log.LogWarning("BMF hero form cards: " + definition.name + " has no registered deck; using native form inventory.");
@@ -344,7 +353,7 @@ internal static class HeroFormCards
             // next PieceSnapshot already contains the new hand and IDs.
             inventorySetter.Invoke(piece, new object[] { staged });
             HeroFormHandRefresh.Queue(ticket.Context, piece, ticket.SourceId, ticket.Owner, ticket.Sheet, ticket.FormKey, instanceIds);
-            Report("Enemy deck ready: " + ticket.CardIds.Count + " cards for " + ticket.FormName + ".");
+            Report((ticket.CustomStartingDeck ? "Custom starting deck ready: " : "Enemy deck ready: ") + ticket.CardIds.Count + " cards for " + ticket.FormName + ".");
         }
         catch (Exception ex)
         {

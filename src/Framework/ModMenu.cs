@@ -20,7 +20,7 @@ internal sealed class ModMenu
     private readonly DebugWorkspace debugWorkspace;
     private readonly LevelEditor levelEditor;
     private readonly ManualLogSource log;
-    private readonly ConfigEntry<bool> enabled, developerMode, heroFormsEnabled, recurringCardsEnabled, handSizeEnabled;
+    private readonly ConfigEntry<bool> enabled, developerMode, heroFormsEnabled, recurringCardsEnabled, handSizeEnabled, startingDecksEnabled;
     private readonly ConfigFile config;
     private readonly ConfigEntry<int> savedX, savedY, maxHandSize;
     private readonly MenuPosition position;
@@ -29,7 +29,7 @@ internal sealed class ModMenu
     private int tab;
     private bool healthRulesPage;
     // Slot 2 is reserved (former Health tab) so all other tab IDs stay stable.
-    private static readonly string[] Tabs = { "Overview", "House Rules", null, "Presets", "Mods", "Reports", "Updates", "Dev Tools", "Level Editor", "Hero Forms", "Recurring Cards", "Hand Size" };
+    private static readonly string[] Tabs = { "Overview", "House Rules", null, "Presets", "Mods", "Reports", "Updates", "Dev Tools", "Level Editor", "Hero Forms", "Recurring Cards", "Hand Size", "Starting Decks" };
     private string message = "Settings apply on next launch.";
     private Func<bool> poll;
     private bool inputChecked;
@@ -52,6 +52,7 @@ internal sealed class ModMenu
         heroFormsEnabled = config.Bind("Menu", "HeroFormsEnabled", true, "Show the experimental Hero Forms tab and allow verified local transformations. Running House rules are required; Developer mode is not needed. Applies immediately.");
         recurringCardsEnabled = config.Bind("Menu", "RecurringCardsEnabled", true, "Enable per-card recurring choices on verified local solo boards. Requires running House rules; choices are session-only.");
         handSizeEnabled = config.Bind("Menu", "HandSizeEnabled", false, "Override the hand capacity for verified local solo heroes. Requires running House rules; applies live.");
+        startingDecksEnabled = config.Bind("Menu", "StartingDecksEnabled", false, "Enable saved custom starting decks on new verified local solo adventures. Requires running House Rules; never resets a loaded or existing deck.");
         maxHandSize = config.Bind("Menu", "MaxHandSize", 12, "Maximum cards in a hero hand (1–30) while Hand Size is enabled.");
         open = config.Bind("Menu", "StartOpen", false, "Open menu automatically; fallback if F10 is unavailable.").Value;
         savedX = config.Bind("Menu", "PositionX", -1, "Last menu left position in pixels; -1 centers horizontally.");
@@ -146,6 +147,7 @@ internal sealed class ModMenu
     internal bool HeroFormsEnabled => heroFormsEnabled.Value && enabled.Value && !broken;
     internal bool RecurringCardsEnabled => recurringCardsEnabled.Value && enabled.Value && !broken;
     internal bool HandSizeEnabled => handSizeEnabled.Value && enabled.Value && !broken;
+    internal bool StartingDecksEnabled => startingDecksEnabled.Value && enabled.Value && !broken;
     internal int MaxHandSize => HandSizePolicy.Clamp(maxHandSize.Value);
     internal void Tick()
     {
@@ -218,14 +220,14 @@ internal sealed class ModMenu
             bool houseRulesEnabled = plugin.IsEnabledForNextLaunch(HouseRules.ModuleId);
             var visibleTabs = new List<int>();
             for (int i = 0; i < Tabs.Length; i++)
-                if (MenuModuleVisibility.IsTabVisible(Tabs[i], developerMode.Value, houseRulesEnabled, heroFormsEnabled.Value, recurringCardsEnabled.Value, handSizeEnabled.Value)) visibleTabs.Add(i);
+                if (MenuModuleVisibility.IsTabVisible(Tabs[i], developerMode.Value, houseRulesEnabled, heroFormsEnabled.Value, recurringCardsEnabled.Value, handSizeEnabled.Value, startingDecksEnabled.Value)) visibleTabs.Add(i);
             if ((tab == 8 || tab == 9) && !visibleTabs.Contains(tab)) levelEditor.Leave();
             if (!visibleTabs.Contains(tab)) tab = 4; // Mods, where developer mode can be restored.
             float tabWidth = (width - 24) / visibleTabs.Count;
             for (int column = 0; column < visibleTabs.Count; column++)
             {
                 int i = visibleTabs[column];
-                string title = i == 8 && width < 700 ? "Editor" : i == 9 && width < 700 ? "Forms" : i == 10 ? "Cards" : i == 11 && width < 700 ? "Hand" : Tabs[i];
+                string title = i == 8 && width < 700 ? "Editor" : i == 9 && width < 700 ? "Forms" : i == 10 ? "Cards" : i == 11 && width < 700 ? "Hand" : i == 12 ? "Decks" : Tabs[i];
                 if (GUI.Button(new Rect(x + 12 + column * tabWidth, y + 58, tabWidth - 3, 28),
                     (tab == i ? "[" + title + "]" : title)))
                 {
@@ -407,6 +409,12 @@ internal sealed class ModMenu
                 return;
             }
 
+            if (tab == 12)
+            {
+                if (StartingDecksEnabled) StartingDecks.Draw(x, y, width, height);
+                return;
+            }
+
             var modules = new List<MenuModule>();
             foreach (var m in plugin.MenuModules)
                 if (MenuModuleVisibility.IsVisible(m.Id, developerMode.Value)) modules.Add(m);
@@ -414,7 +422,7 @@ internal sealed class ModMenu
             // Hero Forms is a live feature preference, not a restart-only module.
             // Keep its switch visible even when Developer mode is off.
             Label(125, "Hero forms (experimental)");
-            GUI.Label(new Rect(x + 15, y + 147, width - 120, 23), (heroFormsEnabled.Value ? "ON" : "OFF") + " | Live; House rules needed");
+            GUI.Label(new Rect(x + 15, y + 145, width - 120, 23), (heroFormsEnabled.Value ? "ON" : "OFF") + " | Live; House rules needed");
             if (GUI.Button(new Rect(x + width - 105, y + 132, 93, 27), heroFormsEnabled.Value ? "Disable" : "Enable"))
             {
                 try
@@ -426,9 +434,9 @@ internal sealed class ModMenu
                 }
                 catch (Exception ex) { message = "Could not save Hero Forms setting; see BepInEx log."; log.LogWarning(ex.Message); }
             }
-            Label(174, "Recurring Cards");
-            GUI.Label(new Rect(x + 15, y + 196, width - 120, 23), (recurringCardsEnabled.Value ? "ON" : "OFF") + " | Live; House rules needed");
-            if (GUI.Button(new Rect(x + width - 105, y + 181, 93, 27), recurringCardsEnabled.Value ? "Disable" : "Enable"))
+            Label(167, "Recurring Cards");
+            GUI.Label(new Rect(x + 15, y + 187, width - 120, 23), (recurringCardsEnabled.Value ? "ON" : "OFF") + " | Live; House rules needed");
+            if (GUI.Button(new Rect(x + width - 105, y + 174, 93, 27), recurringCardsEnabled.Value ? "Disable" : "Enable"))
             {
                 try
                 {
@@ -439,9 +447,9 @@ internal sealed class ModMenu
                 }
                 catch (Exception ex) { message = "Could not save Recurring Cards setting."; log.LogWarning(ex.Message); }
             }
-            Label(223, "Hand Size");
-            GUI.Label(new Rect(x + 15, y + 245, width - 120, 23), (handSizeEnabled.Value ? "ON" : "OFF") + " | Live; max " + MaxHandSize + " | House rules needed");
-            if (GUI.Button(new Rect(x + width - 105, y + 230, 93, 27), handSizeEnabled.Value ? "Disable" : "Enable"))
+            Label(209, "Hand Size");
+            GUI.Label(new Rect(x + 15, y + 229, width - 120, 23), (handSizeEnabled.Value ? "ON" : "OFF") + " | Live; max " + MaxHandSize + " | House rules needed");
+            if (GUI.Button(new Rect(x + width - 105, y + 216, 93, 27), handSizeEnabled.Value ? "Disable" : "Enable"))
             {
                 try
                 {
@@ -451,13 +459,26 @@ internal sealed class ModMenu
                 }
                 catch (Exception ex) { message = "Could not save Hand Size setting."; log.LogWarning(ex.Message); }
             }
-            if (modules.Count == 0) Label(272, "No visible modules installed.");
-            int rows = Math.Max(1, (int)((height - 331) / 49));
+            Label(251, "Starting Decks");
+            GUI.Label(new Rect(x + 15, y + 271, width - 120, 23), (startingDecksEnabled.Value ? "ON" : "OFF") + " | Next new adventure; House rules needed");
+            if (GUI.Button(new Rect(x + width - 105, y + 258, 93, 27), startingDecksEnabled.Value ? "Disable" : "Enable"))
+            {
+                try
+                {
+                    startingDecksEnabled.Value = !startingDecksEnabled.Value;
+                    if (!startingDecksEnabled.Value) StartingDecks.Disable();
+                    config.Save();
+                    message = startingDecksEnabled.Value ? "Starting Decks enabled; Decks tab available." : "Starting Decks off; saved decks kept.";
+                }
+                catch (Exception ex) { message = "Could not save Starting Decks setting."; log.LogWarning(ex.Message); }
+            }
+            if (modules.Count == 0) Label(301, "No visible modules installed.");
+            int rows = Math.Max(1, (int)((height - 360) / 49));
             int pages = Math.Max(1, (modules.Count + rows - 1) / rows);
             page = Math.Max(0, Math.Min(page, pages - 1));
             for (int i = 0; i < rows && page * rows + i < modules.Count; i++)
             {
-                var m = modules[page * rows + i]; float top = y + 272 + i * 49;
+                var m = modules[page * rows + i]; float top = y + 301 + i * 49;
                 GUI.Label(new Rect(x + 15, top, width - 120, 23), m.Name);
                 GUI.Label(new Rect(x + 15, top + 22, width - 120, 23), (plugin.IsRunning(m.Id) ? "Running" : "Not running") + " | Next launch: " + (m.Enabled.Value ? "enabled" : "disabled"));
                 if (GUI.Button(new Rect(x + width - 105, top + 7, 93, 27), m.Enabled.Value ? "Disable" : "Enable"))

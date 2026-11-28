@@ -1,0 +1,587 @@
+using System.Reflection;
+using HarmonyLib;
+using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.InteropTypes;
+using UnityEngine;
+using UObject = UnityEngine.Object;
+
+namespace Battlemarked.ModFramework;
+
+// The native fresh-hero record path creates a Piece before recording its
+// inventory. Only replace that new piece's hand, never an existing board piece,
+// resume, transform record, or global card definition.
+internal static class StartingDecks
+{
+    private const int MaxCatalog = 8192, MaxBackpack = 512;
+    private static ModuleContext ctx;
+    private static StartingDeckStore store;
+    private static int mainThread;
+    private static Type stateType, roomType, registryType, cardType, cardIdType, cardStateType, inventoryType, handType, pieceType;
+    private static ConstructorInfo inventoryCtor, cardIdCtor;
+    private static MethodInfo inventorySetter, addToHand, addExisting, nextCardId, lookup;
+    private static Il2CppObjectBase freshRoom, freshState, recordingSpawner, catalogRegistry;
+    private static bool initialClosed;
+    private static string freshSession, firstStage;
+    private static readonly Dictionary<string, StartingDeckAssignment> choices = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, StartingDeckAssignment> applied = new(StringComparer.Ordinal);
+    private static readonly List<StartingDeckCard> catalog = new();
+    private static readonly List<HeroStartingForms.Choice> heroes = new();
+    private static readonly List<StartingDeckCard> draft = new();
+    private static string selected, filter = "";
+    private static int catalogPage, deckPage;
+    private static bool refreshed;
+    internal static string Status { get; private set; } = "Starting Decks unavailable.";
+    private static bool Bound => ctx != null && Plugin.Instance?.VerifiedGame == true &&
+        Environment.CurrentManagedThreadId == mainThread;
+    private static bool Enabled => Bound && Plugin.Instance?.StartingDecksEnabled == true;
+
+    private static Type Load(string asm, string type) => Assembly.Load(new AssemblyName(asm)).GetType(type, true);
+    private static Type Model(string name) => Load("Jade.GameModel", "Jade.GameModel." + name);
+    private static Type Logic(string name) => Load("GameLogic", "Jade.GameLogic." + name);
+    private static Type Definition(string name) => Load("GameDefinitions", "Jade.GameDefinitions." + name);
+    private static object Get(object target, string name) => DebugWorkspace.ReadMember(target, name);
+    private static object Call(object target, string name) => DebugWorkspace.Call(target, name);
+    private static bool SameNative(object a, object b) => a is Il2CppObjectBase x && b is Il2CppObjectBase y &&
+        x.Pointer != IntPtr.Zero && x.Pointer == y.Pointer;
+    private static Il2CppObjectBase Cast(object value, Type type)
+    {
+        if (value is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero) return null;
+        if (type.IsInstanceOfType(native)) return native;
+        var cast = LevelEditor.FindCast(type).Invoke(native, null) as Il2CppObjectBase;
+        return cast != null && cast.Pointer == native.Pointer && type.IsInstanceOfType(cast) ? cast : null;
+    }
+    private static MethodInfo Exact(Type type, string name, Type result, params Type[] args)
+    {
+        var m = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, args, null);
+        if (m == null || m.IsAbstract || m.ContainsGenericParameters || m.ReturnType != result)
+            throw new InvalidOperationException("Starting Decks binding missing: " + type.Name + "." + name);
+        return m;
+    }
+    private static HarmonyMethod Hook(string name) => new(typeof(StartingDecks).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static));
+
+    internal static void Attach(ModuleContext context)
+    {
+        Stop();
+        try
+        {
+            mainThread = Environment.CurrentManagedThreadId;
+            stateType = Model("GameState");
+            roomType = Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom");
+            var roomInterface = Load("Jade.Networking", "Jade.Networking.INetworkRoom");
+            var app = Load("Jade.Application", "Jade.Application.AppStatePlaying");
+            var spawner = Logic("PieceSpawner");
+            pieceType = Model("Piece");
+            registryType = Definition("CardRegistry"); cardType = Definition("CardDefinition");
+            cardIdType = Model("CardTypeId"); cardStateType = Model("CardState");
+            inventoryType = Model("Inventory"); handType = Model("CardInventory");
+            cardIdCtor = cardIdType.GetConstructor(new[] { typeof(string), typeof(string) });
+            inventoryCtor = inventoryType.GetConstructor(new[] { Model("Stat") });
+            inventorySetter = pieceType.GetProperty("inventory")?.GetSetMethod(true);
+            if (cardIdCtor == null || inventoryCtor == null || inventorySetter == null ||
+                inventorySetter.ReturnType != typeof(void) || inventorySetter.GetParameters().Length != 1 ||
+                inventorySetter.GetParameters()[0].ParameterType != inventoryType)
+                throw new InvalidOperationException("Native card/inventory constructors unavailable.");
+            addToHand = Exact(handType, "TryAdd", typeof(bool), cardIdType, typeof(int), typeof(bool), cardStateType.MakeByRefType());
+            addExisting = Exact(handType, "TryAdd", typeof(bool), cardStateType);
+            nextCardId = Exact(stateType, "GenerateNewCardInstanceId", typeof(int));
+            lookup = Exact(registryType, "GetCardDefinition", cardType, cardIdType);
+            Exact(app, "get_NetworkRoom", roomInterface);
+            Exact(roomType, "get_NumPlayers", typeof(int));
+            Exact(roomType, "IsConnected", typeof(bool)); Exact(roomType, "IsHost", typeof(bool));
+            var start = Exact(app, "StartNewCampaign", app, Model("GameMode"), typeof(int));
+            var exit = Exact(app, "Exit", typeof(Il2CppSystem.Collections.IEnumerator));
+            MethodInfo resume = null, recorded = null;
+            foreach (var method in app.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                if (method.Name != "JoinExistingCampaign" || method.ReturnType != app) continue;
+                var p = method.GetParameters();
+                if (p.Length != 4 || p[0].ParameterType != stateType || !p[1].ParameterType.IsEnum) continue;
+                if (resume != null) throw new InvalidOperationException("Ambiguous campaign resume binding.");
+                resume = method;
+            }
+            var spawnData = Model("SpawnData");
+            foreach (var method in spawner.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                if (method.Name != "SpawnRecordedPlayerPieces" || method.ReturnType != typeof(void)) continue;
+                var p = method.GetParameters();
+                if (p.Length != 1 || !p[0].ParameterType.IsGenericType ||
+                    p[0].ParameterType.GetGenericArguments().Length != 1 || p[0].ParameterType.GetGenericArguments()[0] != spawnData) continue;
+                if (recorded != null) throw new InvalidOperationException("Ambiguous recorded hero spawn binding.");
+                recorded = method;
+            }
+            if (resume == null || recorded == null) throw new InvalidOperationException("Fresh hero record path unavailable.");
+            var select = Logic("RequestHandlerSelectHero").GetConstructor(new[] {
+                stateType, Load("Jade.Messaging", "Jade.Messaging.IViewEventPlayer"),
+                Logic("PlayerPieceBalancer"), roomInterface, Logic("CardShopHelper") });
+            if (select == null) throw new InvalidOperationException("Native hero-selection room capture unavailable.");
+            var spawn = Exact(spawner, "SpawnPieceInternal", pieceType, spawnData, typeof(int));
+            store = new StartingDeckStore(Path.Combine(context.DataDirectory, "starting-decks.json"));
+            // Fail closed until every required hook has been installed.
+            context.Patches.Patch(resume, prefix: Hook(nameof(ClearCampaign)));
+            context.Patches.Patch(exit, prefix: Hook(nameof(ClearCampaign)));
+            context.Patches.Patch(start, postfix: Hook(nameof(CaptureNewCampaign)));
+            context.Patches.Patch(select, postfix: Hook(nameof(CaptureSelectionState)));
+            context.Patches.Patch(recorded, prefix: Hook(nameof(BeginRecordedSpawn)), finalizer: Hook(nameof(EndRecordedSpawn)));
+            context.Patches.Patch(spawn, postfix: Hook(nameof(ApplySpawnDeck)));
+            ctx = context;
+            // Catalog hooks are read-only and optional. Missing a registry
+            // load must not disable the actual starter-inventory path.
+            try
+            {
+                var registryLoad = Exact(registryType, "LoadWith", typeof(void), cardType);
+                context.Patches.Patch(registryLoad, postfix: Hook(nameof(CaptureCatalog)));
+                var shop = Logic("CardShopHelper").GetConstructor(new[] { stateType,
+                    Definition("PieceRegistry"), registryType, Definition("CampaignRegistry"),
+                    Definition("CardShopConfig"), Load("Jade.Messaging", "Jade.Messaging.IViewEventPlayer"), Logic("IPieceSpawner") });
+                if (shop != null) context.Patches.Patch(shop, postfix: Hook(nameof(CaptureShopCatalog)));
+            }
+            catch (Exception ex) { context.Log.LogWarning("BMF Starting Decks optional catalog capture: " + ex.GetBaseException().Message); }
+            Status = "Choose a saved hero and build a deck for the next new adventure.";
+            context.Log.LogInfo("BMF Starting Decks: native fresh hero record hook attached.");
+        }
+        catch (Exception ex)
+        {
+            Stop();
+            Status = "Starting Decks unavailable: " + ex.GetBaseException().Message;
+            context.Log.LogWarning("BMF " + Status);
+        }
+    }
+
+    internal static void Stop()
+    {
+        ClearCampaign();
+        ctx = null; store = null; catalogRegistry = null;
+        catalog.Clear(); heroes.Clear(); draft.Clear(); selected = null; refreshed = false;
+        filter = ""; catalogPage = deckPage = 0;
+        Status = "Starting Decks unavailable.";
+    }
+    private static void ClearCampaign()
+    {
+        freshRoom = freshState = recordingSpawner = null;
+        initialClosed = false; freshSession = firstStage = null;
+        choices.Clear(); applied.Clear();
+    }
+    internal static void Disable() { choices.Clear(); applied.Clear(); recordingSpawner = null; initialClosed = true; }
+
+    private static void CaptureNewCampaign(object __instance, int __1)
+    {
+        if (!Bound) return;
+        ClearCampaign();
+        if (!Enabled || __1 != 1) return;
+        try
+        {
+            freshRoom = Cast(Call(__instance, "get_NetworkRoom"), roomType);
+            if (freshRoom == null) return;
+            // Snapshot preferences before the new adventure. Edits made in
+            // that adventure affect the next one, not an already chosen deck.
+            foreach (var item in store.List()) choices.Add(item.CharacterKey, item);
+            Report("Starting Decks: new local campaign captured (" + choices.Count + " saved decks).");
+        }
+        catch (Exception ex) { ClearCampaign(); Report(ex.GetBaseException().Message, true); }
+    }
+
+    private static void CaptureSelectionState(object __0, object __3)
+    {
+        if (!Bound || freshRoom == null) return;
+        try
+        {
+            var nativeRoom = Cast(__3, roomType);
+            var state = Cast(__0, stateType);
+            if (!SameNative(nativeRoom, freshRoom) || state == null) return;
+            if (freshState != null && !SameNative(freshState, state))
+            { ClearCampaign(); return; }
+            freshState = state;
+        }
+        catch (Exception ex) { ClearCampaign(); Report(ex.GetBaseException().Message, true); }
+    }
+    private static void CaptureShopCatalog(object __2) => CaptureCatalog(__2);
+    private static void CaptureCatalog(object __instance)
+    {
+        if (Bound && __instance is Il2CppObjectBase native && native.Pointer != IntPtr.Zero && registryType.IsInstanceOfType(native))
+            catalogRegistry = native;
+    }
+
+    private static bool MatchLocalState(object state)
+    {
+        if (!Bound || !SameNative(state, freshState) || freshRoom == null || !Enabled ||
+            Call(freshRoom, "get_NumPlayers") is not int count || count != 1 ||
+            Call(freshRoom, "IsConnected") is not bool connected || !connected || Call(freshRoom, "IsHost") is not bool host || !host ||
+            Call(state, "IsInMultiplayerContext") is not bool multiplayer || multiplayer ||
+            Call(Get(state, "players"), "get_Count") is not int players || players != 1 ||
+            Call(Get(state, "offlinePlayers"), "get_Count") is not int offline || offline != 0)
+            return false;
+        string mode = Get(state, "gameMode")?.ToString(), session = Get(state, "sessionId") as string;
+        if ((mode != "SinglePlayer" && mode != "Multiplayer") || string.IsNullOrWhiteSpace(session)) return false;
+        if (freshSession == null) freshSession = session;
+        return freshSession == session;
+    }
+    private static string Stage(object state)
+    {
+        var selection = Get(state, "scenarioSelection");
+        if (selection == null || Get(selection, "currentScenarioStepIndex") is not int index || index != 0 ||
+            Get(selection, "currentScenarioRunId") is not string run || string.IsNullOrWhiteSpace(run)) return null;
+        string campaign = HeroFormPersistence.StageKey(Get(selection, "campaignId"));
+        string scenario = HeroFormPersistence.StageKey(Get(selection, "scenarioId"));
+        string step = HeroFormPersistence.StageKey(Get(selection, "stepId"));
+        return string.IsNullOrWhiteSpace(scenario) || string.IsNullOrWhiteSpace(step) ? null : campaign + "\n" + scenario + "\n" + run + "\n" + step;
+    }
+    // Remember only the first playable board; later levels, runs and
+    // resumptions cannot reapply the custom deck or its Starting Form override.
+    internal static void Tick()
+    {
+        if (!Bound || freshState == null) return;
+        if (!Enabled) { Disable(); return; }
+        try
+        {
+            if (Get(freshState, "state")?.ToString() != "PlayingLevel") return;
+            initialClosed = true;
+            if (firstStage == null && MatchLocalState(freshState)) firstStage = Stage(freshState);
+        }
+        catch (Exception ex) { ClearCampaign(); Report("Starting Decks scope lost: " + ex.GetBaseException().Message, true); }
+    }
+    private static bool FirstBoard(object state)
+    {
+        if (!MatchLocalState(state) || Get(state, "state")?.ToString() != "PlayingLevel") return false;
+        initialClosed = true;
+        var stage = Stage(state);
+        return stage != null && firstStage != null && firstStage == stage;
+    }
+    private static bool BeforeFirstBoard(object state)
+    {
+        if (initialClosed || !MatchLocalState(state)) return false;
+        string phase = Get(state, "state")?.ToString();
+        return phase == "InitialState" || phase == "HeroSelect" || phase == "CampaignSelection" || phase == "SelectingScenario" || phase == "CardShop";
+    }
+    private static void BeginRecordedSpawn(object __instance, out Il2CppObjectBase __state)
+    {
+        __state = recordingSpawner;
+        recordingSpawner = null;
+        if (!Enabled) return;
+        try
+        {
+            var registry = Cast(Get(__instance, "cardRegistry"), registryType);
+            if (registry != null) catalogRegistry = registry;
+            var state = Get(__instance, "gameState");
+            if (BeforeFirstBoard(state)) recordingSpawner = __instance as Il2CppObjectBase;
+        }
+        catch (Exception ex) { Report("Recorded hero scope: " + ex.GetBaseException().Message, true); }
+    }
+    private static Exception EndRecordedSpawn(Exception __exception, Il2CppObjectBase __state)
+    {
+        recordingSpawner = __state;
+        return __exception;
+    }
+    private static StartingDeckCard ReadCard(object value)
+    {
+        var card = Cast(value, cardType) as UObject;
+        if (card == null || Get(card, "developerCard") is not bool developer || developer || Get(card, "cardUsageType") == null) return null;
+        var id = Call(card, "get_CardTypeId");
+        string name = Call(id, "get_Id") as string, guid = Call(id, "get_Guid") as string;
+        var row = new StartingDeckCard { CardId = name, CardGuid = guid, Name = string.IsNullOrWhiteSpace(card.name) ? name : card.name };
+        return StartingDeckStore.ValidCard(row) ? row : null;
+    }
+    private static List<object> ResolveCards(object registry, StartingDeckAssignment assignment)
+    {
+        if (Cast(registry, registryType) == null) throw new InvalidOperationException("Native card registry unavailable.");
+        var ids = new List<object>();
+        foreach (var slot in assignment.Cards)
+        {
+            var id = cardIdCtor.Invoke(new object[] { slot.CardId, slot.CardGuid });
+            var definition = lookup.Invoke(registry, new[] { id });
+            var verified = ReadCard(definition);
+            if (verified == null || verified.CardId != slot.CardId || verified.CardGuid != slot.CardGuid)
+                throw new InvalidOperationException("Card is unavailable or unregistered: " + slot.Name);
+            ids.Add(id);
+        }
+        return ids;
+    }
+    private static string CharacterKey(object state, object piece)
+    {
+        if (!HeroFormPersistence.TryReadCharacterSheet(state, piece, out var sheet, out var account)) return null;
+        string original = HeroFormPersistence.Key(Get(sheet, "pieceTypeId"));
+        if (HeroFormPersistence.Key(Get(piece, "typeId")) != original) return null;
+        return StartingFormStore.CharacterKey(Call(Get(piece, "characterSheetId"), "get_Id") as string, original, account);
+    }
+    private static void ApplySpawnDeck(object __instance, object __0, object __result)
+    {
+        if (!Enabled || !SameNative(recordingSpawner, __instance)) return;
+        try
+        {
+            var state = Get(__instance, "gameState");
+            if (!BeforeFirstBoard(state) || Cast(__result, pieceType) == null ||
+                Get(__0, "isPlayerControlled") is not bool controlled || !controlled ||
+                Get(__0, "isTransformedPiece") is not bool transformed || transformed ||
+                Get(__0, "team")?.ToString() != "Players" ||
+                Get(__0, "pieceToReplace") is Il2CppObjectBase replaced && replaced.Pointer != IntPtr.Zero ||
+                Get(__result, "isPlayerControlled") is not bool player || !player ||
+                Get(__result, "isTransformedPiece") is not bool form || form ||
+                Get(__result, "team")?.ToString() != "Players" ||
+                Get(__result, "isCreatureNonNpc") is not bool creature || !creature ||
+                Get(__result, "isPOI") is not bool poi || poi) return;
+            if (Call(Get(__0, "owner"), "get_Id") is not ulong spawnOwner ||
+                Call(Get(__result, "ownerId"), "get_Id") is not ulong pieceOwner || spawnOwner != pieceOwner ||
+                Call(Get(__0, "characterSheetId"), "get_Id") as string != Call(Get(__result, "characterSheetId"), "get_Id") as string ||
+                HeroFormPersistence.Key(Get(__0, "pieceTypeId")) != HeroFormPersistence.Key(Get(__result, "typeId"))) return;
+            string key = CharacterKey(state, __result);
+            if (key == null || applied.ContainsKey(key) || !choices.TryGetValue(key, out var assignment)) return;
+            // Consume once even when native validation fails; no repeated
+            // inventory resets whenever a hero is deselected and reselected.
+            choices.Remove(key);
+            var ids = ResolveCards(Get(__instance, "cardRegistry"), assignment);
+            var current = Cast(Get(__result, "inventory"), inventoryType);
+            if (current == null) throw new InvalidOperationException("Native hero inventory unavailable.");
+            var oldHand = Cast(Call(current, "get_Hand"), handType);
+            var oldBackpack = Cast(Call(current, "get_Backpack"), handType);
+            var capacity = Get(oldHand, "capacityStat");
+            if (capacity == null || oldBackpack == null || Call(oldHand, "get_Capacity") is not int nativeCapacity)
+                throw new InvalidOperationException("Native inventory capacity unavailable.");
+            int limit = Plugin.Instance?.HandSizeEnabled == true ? Plugin.Instance.MaxHandSize : nativeCapacity;
+            if (ids.Count > limit)
+                throw new InvalidOperationException("Deck has " + ids.Count + " cards; hand limit is " + limit + ". Increase Hand Size or shorten the deck.");
+            var staged = Cast(inventoryCtor.Invoke(new[] { capacity }), inventoryType);
+            if (staged == null) throw new InvalidOperationException("Could not create staged inventory.");
+            var hand = Cast(Call(staged, "get_Hand"), handType);
+            var backpack = Cast(Call(staged, "get_Backpack"), handType);
+            var instanceIds = new HashSet<int>();
+            // Keep the native backpack and its exact existing card state/IDs.
+            var oldCards = Call(oldBackpack, "get_cards");
+            if (Call(oldCards, "get_Count") is not int count || count < 0 || count > MaxBackpack)
+                throw new InvalidOperationException("Native backpack scan bound exceeded.");
+            var getItem = Exact(oldCards.GetType(), "get_Item", cardStateType, typeof(int));
+            for (int i = 0; i < count; i++)
+            {
+                var card = getItem.Invoke(oldCards, new object[] { i });
+                if (Get(card, "source")?.ToString() != "Backpack" ||
+                    Get(card, "cardInstanceId") is not int id || !instanceIds.Add(id) ||
+                    addExisting.Invoke(backpack, new[] { card }) is not bool added || !added)
+                    throw new InvalidOperationException("Could not preserve native backpack.");
+            }
+            foreach (var id in ids)
+            {
+                if (nextCardId.Invoke(state, null) is not int instanceId || instanceId < 0 || !instanceIds.Add(instanceId))
+                    throw new InvalidOperationException("Native card instance ID unavailable.");
+                var args = new object[] { id, instanceId, true, null };
+                if (addToHand.Invoke(hand, args) is not bool added || !added || args[3] == null ||
+                    Get(args[3], "cardInstanceId") is not int actual || actual != instanceId ||
+                    HeroFormPersistence.Key(Get(args[3], "cardTypeId")) != HeroFormPersistence.Key(id) ||
+                    Get(args[3], "source")?.ToString() != "Hand")
+                    throw new InvalidOperationException("Could not construct complete starting hand.");
+            }
+            if (!BeforeFirstBoard(state)) throw new InvalidOperationException("Starting deck session changed.");
+            // SpawnRecordedPlayerPieces constructs RecordedPlayerPiece AFTER
+            // this postfix. Normal resume/spawn events carry the staged hand.
+            inventorySetter.Invoke(__result, new object[] { staged });
+            applied.Add(key, assignment);
+            Report("Starting deck ready: " + assignment.HeroName + " (" + ids.Count + " cards).");
+        }
+        catch (Exception ex) { Report("Starting deck unavailable; native deck kept: " + ex.GetBaseException().Message, true); }
+    }
+    // Only a Starting Form request may carry an applied starting deck into
+    // its initial enemy form. Ordinary/manual transformations and later
+    // carry-over retain their existing native enemy-deck behavior.
+    internal static bool TryGetStartingOverride(object state, object original, string startingKey, object registry, out List<object> ids)
+    {
+        ids = null;
+        if (!Enabled || startingKey == null) return false;
+        try
+        {
+            if (!FirstBoard(state) || CharacterKey(state, original) != startingKey || !applied.TryGetValue(startingKey, out var item)) return false;
+            ids = ResolveCards(registry, item);
+            return true;
+        }
+        catch (Exception ex) { Report("Starting Form custom deck unavailable: " + ex.GetBaseException().Message, true); return false; }
+    }
+    private static void Report(string message, bool warning = false)
+    {
+        Status = message;
+        if (warning) ctx?.Log.LogWarning("BMF Starting Decks: " + message);
+        else ctx?.Log.LogInfo("BMF Starting Decks: " + message);
+    }
+
+    private static void AddCatalog(object value, HashSet<string> seen)
+    {
+        try
+        {
+            var card = ReadCard(value);
+            if (card != null && catalog.Count < MaxCatalog && seen.Add(card.Key)) catalog.Add(card);
+        }
+        catch { /* A missing or unreadable asset is not a candidate. */ }
+    }
+    private static int CompareCards(StartingDeckCard a, StartingDeckCard b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+    private static void ReadCatalog()
+    {
+        // Registry definitions are preferred. If not yet loaded on the menu,
+        // loaded CardDefinition assets are only previews: exact registration
+        // is mandatory in the native spawn path.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var card in catalog) seen.Add(card.Key);
+        try
+        {
+            if (catalogRegistry != null)
+            {
+                var definitions = Call(catalogRegistry, "get_CardDefinitions");
+                var iterator = Call(definitions, "GetEnumerator");
+                for (int i = 0; i < MaxCatalog && Call(iterator, "MoveNext") is bool more && more; i++)
+                    AddCatalog(Call(iterator, "get_Current"), seen);
+            }
+        }
+        catch { }
+        try
+        {
+            var assets = Resources.FindObjectsOfTypeAll(Il2CppType.From(cardType));
+            int inspected = 0;
+            if (assets != null)
+                foreach (var asset in assets)
+                {
+                    if (++inspected > MaxCatalog || catalog.Count >= MaxCatalog) break;
+                    AddCatalog(asset, seen);
+                }
+        }
+        catch { }
+        catalog.Sort(CompareCards);
+    }
+    private static List<HeroStartingForms.Choice> ReadHeroes()
+    {
+        var result = StartingFormMenu.ReadDeckHeroes();
+        // The native local hero-selection state also permits browsing the
+        // currently selected saved sheets before the first playable board.
+        if (result.Count == 0 && freshState != null && MatchLocalState(freshState))
+        {
+            var host = Get(freshState, "hostPlayerId");
+            var playerType = Model("Player");
+            var args = new[] { host, (object)null };
+            var find = Exact(stateType, "TryGetPlayerForPlayerId", typeof(bool), Model("PlayerId"), playerType.MakeByRefType());
+            if (find.Invoke(freshState, args) is bool found && found && args[1] != null)
+            {
+                var player = args[1]; string account = Get(player, "accountId") as string;
+                var sheets = Get(player, "characterSheets");
+                if (Call(sheets, "get_Count") is int count && count >= 0 && count <= 256)
+                {
+                    var item = Exact(sheets.GetType(), "get_Item", Model("CharacterSheet"), typeof(int));
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    for (int i = 0; i < count; i++)
+                    {
+                        var sheet = item.Invoke(sheets, new object[] { i });
+                        if (sheet == null || Get(sheet, "isRetired") is not bool retired || retired) continue;
+                        string key = StartingFormStore.CharacterKey(Call(Get(sheet, "characterSheetId"), "get_Id") as string,
+                            HeroFormPersistence.Key(Get(sheet, "pieceTypeId")), account);
+                        if (key == null || !seen.Add(key)) continue;
+                        string name = Call(sheet, "get_name") as string ?? "Hero";
+                        if (name.Length > 200) name = name.Substring(0, 200);
+                        result.Add(new HeroStartingForms.Choice { Key = key, Name = name + " [" + key.Substring(0, 6) + "]", Present = true });
+                    }
+                }
+            }
+        }
+        return result;
+    }
+    private static void Refresh()
+    {
+        if (!Enabled) return;
+        try
+        {
+            heroes.Clear();
+            heroes.AddRange(ReadHeroes());
+            foreach (var saved in store.List())
+            {
+                bool present = false;
+                foreach (var hero in heroes) if (hero.Key == saved.CharacterKey) { present = true; break; }
+                if (!present) heroes.Add(new HeroStartingForms.Choice { Key = saved.CharacterKey, Name = saved.HeroName, Present = false });
+            }
+            ReadCatalog(); // Retain managed card previews from earlier loaded registries.
+            string key = selected;
+            selected = null;
+            for (int i = 0; i < heroes.Count; i++)
+                if (heroes[i].Key == key) { selected = key; break; }
+            if (selected == null && heroes.Count > 0) SelectHero(0);
+            refreshed = true;
+            Status = catalog.Count == 0
+                ? "No card assets loaded yet. Enter a local campaign, then return to the main menu and Refresh."
+                : heroes.Count + " saved heroes | " + catalog.Count + " card candidates. Save before starting a new campaign.";
+        }
+        catch (Exception ex) { Report("Refresh: " + ex.GetBaseException().Message, true); }
+    }
+    private static void SelectHero(int index)
+    {
+        draft.Clear(); deckPage = 0;
+        selected = heroes[index].Key;
+        var saved = store.Get(selected);
+        if (saved != null) draft.AddRange(saved.Cards);
+    }
+    private static void Save()
+    {
+        if (!Enabled || selected == null || draft.Count == 0) return;
+        try
+        {
+            string name = null;
+            foreach (var hero in ReadHeroes()) if (hero.Key == selected) { name = hero.Name; break; }
+            if (name == null) name = store.Get(selected)?.HeroName;
+            if (name == null) throw new InvalidOperationException("Refresh and select an owned saved character.");
+            store.Set(new StartingDeckAssignment { CharacterKey = selected, HeroName = name, Cards = draft.ToArray() });
+            Report("Saved " + draft.Count + " cards for " + name + " — next new adventure.");
+        }
+        catch (Exception ex) { Report("Save: " + ex.GetBaseException().Message, true); }
+    }
+    internal static void Draw(float x, float y, float width, float height)
+    {
+        if (!Enabled) { GUI.Label(new Rect(x + 12, y + 100, width - 24, 25), Status); return; }
+        if (!refreshed) Refresh();
+        if (GUI.Button(new Rect(x + 12, y + 95, 115, 25), "Refresh")) Refresh();
+        GUI.Label(new Rect(x + 133, y + 95, width - 145, 25), "Starting Decks | Next new local solo adventure");
+        int heroIndex = -1;
+        for (int i = 0; i < heroes.Count; i++) if (heroes[i].Key == selected) { heroIndex = i; break; }
+        if (heroIndex < 0)
+        {
+            GUI.Label(new Rect(x + 12, y + 130, width - 24, 25), "No saved heroes. Refresh on the main menu or hero-selection screen.");
+            GUI.Label(new Rect(x + 12, y + height - 42, width - 24, 25), Status);
+            return;
+        }
+        if (GUI.Button(new Rect(x + 12, y + 126, 35, 25), "<")) { heroIndex = (heroIndex + heroes.Count - 1) % heroes.Count; SelectHero(heroIndex); }
+        if (GUI.Button(new Rect(x + width - 47, y + 126, 35, 25), ">")) { heroIndex = (heroIndex + 1) % heroes.Count; SelectHero(heroIndex); }
+        GUI.Label(new Rect(x + 52, y + 126, width - 104, 25), heroes[heroIndex].Name + " | " + draft.Count + "/" + StartingDeckStore.MaxCards + " cards");
+        float half = (width - 34) / 2;
+        GUI.Label(new Rect(x + 12, y + 157, half, 22), "Search cards");
+        GUI.Label(new Rect(x + 22 + half, y + 157, half, 22), "Custom starting hand");
+        string entered = GUI.TextField(new Rect(x + 12, y + 181, half, 24), filter, 100);
+        if (entered != filter) { filter = entered; catalogPage = 0; }
+        GUI.Label(new Rect(x + 22 + half, y + 181, half, 24), "Add copies; remove unwanted cards");
+        var hits = new List<StartingDeckCard>();
+        foreach (var card in catalog)
+            if (card.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 || card.CardId.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0) hits.Add(card);
+        int rows = Math.Max(1, (int)((height - 317) / 26));
+        int pages = Math.Max(1, (hits.Count + rows - 1) / rows), deckPages = Math.Max(1, (draft.Count + rows - 1) / rows);
+        catalogPage = Math.Clamp(catalogPage, 0, pages - 1); deckPage = Math.Clamp(deckPage, 0, deckPages - 1);
+        for (int i = 0; i < rows; i++)
+        {
+            float top = y + 208 + 26 * i;
+            int n = catalogPage * rows + i;
+            if (n < hits.Count)
+            {
+                GUI.Label(new Rect(x + 12, top, half - 46, 24), hits[n].Name);
+                if (GUI.Button(new Rect(x + 12 + half - 43, top, 43, 24), "Add") && draft.Count < StartingDeckStore.MaxCards)
+                { draft.Add(hits[n]); deckPage = (draft.Count - 1) / rows; }
+            }
+            int d = deckPage * rows + i;
+            if (d < draft.Count)
+            {
+                GUI.Label(new Rect(x + 22 + half, top, half - 38, 24), (d + 1) + ". " + draft[d].Name);
+                if (GUI.Button(new Rect(x + width - 48, top, 36, 24), "-")) draft.RemoveAt(d);
+            }
+        }
+        float nav = y + height - 105;
+        if (GUI.Button(new Rect(x + 12, nav, 34, 24), "<")) catalogPage = Math.Max(0, catalogPage - 1);
+        GUI.Label(new Rect(x + 50, nav, half - 82, 24), (catalogPage + 1) + "/" + pages + " | " + hits.Count);
+        if (GUI.Button(new Rect(x + 12 + half - 34, nav, 34, 24), ">")) catalogPage = Math.Min(pages - 1, catalogPage + 1);
+        if (GUI.Button(new Rect(x + 22 + half, nav, 34, 24), "<")) deckPage = Math.Max(0, deckPage - 1);
+        GUI.Label(new Rect(x + 60 + half, nav, half - 82, 24), (deckPage + 1) + "/" + deckPages);
+        if (GUI.Button(new Rect(x + width - 46, nav, 34, 24), ">")) deckPage = Math.Min(deckPages - 1, deckPage + 1);
+        if (GUI.Button(new Rect(x + 12, y + height - 76, half, 26), "Save starting deck")) Save();
+        if (GUI.Button(new Rect(x + 22 + half, y + height - 76, half, 26), "Use normal deck next adventure"))
+        {
+            try { store.Clear(selected); draft.Clear(); Report("Saved custom deck cleared; native deck next adventure."); }
+            catch (Exception ex) { Report(ex.GetBaseException().Message, true); }
+        }
+        GUI.Label(new Rect(x + 12, y + height - 48, width - 24, 22), "Deck must fit hand capacity; enable Hand Size for larger decks.");
+        GUI.Label(new Rect(x + 12, y + height - 26, width - 24, 24), Status);
+    }
+}
