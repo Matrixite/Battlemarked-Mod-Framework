@@ -88,13 +88,22 @@ internal static class StartingDecks
             Exact(app, "get_NetworkRoom", roomInterface);
             Exact(roomType, "get_NumPlayers", typeof(int));
             Exact(roomType, "IsConnected", typeof(bool)); Exact(roomType, "IsHost", typeof(bool));
-            var start = Exact(app, "StartNewCampaign", app, Model("GameMode"), typeof(int));
             var exit = Exact(app, "Exit", typeof(Il2CppSystem.Collections.IEnumerator));
-            MethodInfo resume = null, recorded = null;
+            MethodInfo start = null, resume = null, recorded = null;
             foreach (var method in app.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
             {
-                if (method.Name != "JoinExistingCampaign" || method.ReturnType != app) continue;
+                if (method.IsAbstract || method.ContainsGenericParameters || method.ReturnType != app) continue;
                 var p = method.GetParameters();
+                // GameMode keeps the Jade.GameModel namespace but is defined in
+                // SharedTypes.dll. Bind from the actual native method instead of
+                // guessing its assembly from the namespace.
+                if (method.Name == "StartNewCampaign" && p.Length == 2 && p[0].ParameterType.IsEnum &&
+                    p[0].ParameterType.FullName == "Jade.GameModel.GameMode" && p[1].ParameterType == typeof(int))
+                {
+                    if (start != null) throw new InvalidOperationException("Ambiguous fresh campaign binding.");
+                    start = method;
+                }
+                if (method.Name != "JoinExistingCampaign") continue;
                 if (p.Length != 4 || p[0].ParameterType != stateType || !p[1].ParameterType.IsEnum) continue;
                 if (resume != null) throw new InvalidOperationException("Ambiguous campaign resume binding.");
                 resume = method;
@@ -109,7 +118,7 @@ internal static class StartingDecks
                 if (recorded != null) throw new InvalidOperationException("Ambiguous recorded hero spawn binding.");
                 recorded = method;
             }
-            if (resume == null || recorded == null) throw new InvalidOperationException("Fresh hero record path unavailable.");
+            if (start == null || resume == null || recorded == null) throw new InvalidOperationException("Fresh hero record path unavailable.");
             var select = Logic("RequestHandlerSelectHero").GetConstructor(new[] {
                 stateType, Load("Jade.Messaging", "Jade.Messaging.IViewEventPlayer"),
                 Logic("PlayerPieceBalancer"), roomInterface, Logic("CardShopHelper") });
@@ -131,13 +140,14 @@ internal static class StartingDecks
                 var registryLoad = Exact(registryType, "LoadWith", typeof(void), cardType);
                 context.Patches.Patch(registryLoad, postfix: Hook(nameof(CaptureCatalog)));
                 var shop = Logic("CardShopHelper").GetConstructor(new[] { stateType,
-                    Definition("PieceRegistry"), registryType, Definition("CampaignRegistry"),
+                    Definition("PieceRegistry"), registryType, Load("GameDefinitions", "Jade.GameDefinitions.Campaign.CampaignRegistry"),
                     Definition("CardShopConfig"), Load("Jade.Messaging", "Jade.Messaging.IViewEventPlayer"), Logic("IPieceSpawner") });
                 if (shop != null) context.Patches.Patch(shop, postfix: Hook(nameof(CaptureShopCatalog)));
             }
             catch (Exception ex) { context.Log.LogWarning("BMF Starting Decks optional catalog capture: " + ex.GetBaseException().Message); }
             Status = "Choose a saved hero and build a deck for the next new adventure.";
-            context.Log.LogInfo("BMF Starting Decks: native fresh hero record hook attached.");
+            context.Log.LogInfo("BMF Starting Decks: native fresh hero record hook attached; GameMode from " +
+                start.GetParameters()[0].ParameterType.Assembly.GetName().Name + ".");
         }
         catch (Exception ex)
         {

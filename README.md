@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.42-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.43-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,10 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.43 — Starting Decks native binding correction
+
+Fixes the v0.6.42 Decks tab reporting that `Jade.GameModel.GameMode` could not be loaded from `Jade.GameModel.dll`. The verified metadata places that enum in SharedTypes.dll. BMF now resolves the unique native StartNewCampaign enum/int signature directly, retaining the same fresh local-session guards. Corrects the optional CardShopHelper catalog capture's CampaignRegistry namespace as well. Saved deck preferences are unchanged; Windows gameplay testing remains pending.
 
 ## v0.6.42 — Custom Starting Decks
 

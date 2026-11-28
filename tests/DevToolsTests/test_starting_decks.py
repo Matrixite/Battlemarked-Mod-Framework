@@ -23,6 +23,19 @@ class StartingDeckTests(unittest.TestCase):
                       "freshRoom", "freshState", "applied.ContainsKey", "isTransformedPiece", "pieceToReplace"):
             self.assertIn(token, s)
 
+    def test_fresh_campaign_mode_is_resolved_by_exact_native_method_signature(self):
+        s = read("StartingDecks.cs")
+        self.assertNotIn('Model("GameMode")', s)
+        for token in ('method.Name == "StartNewCampaign"', 'p[0].ParameterType.IsEnum',
+                      'p[0].ParameterType.FullName == "Jade.GameModel.GameMode"',
+                      'p[1].ParameterType == typeof(int)', 'Ambiguous fresh campaign binding'):
+            self.assertIn(token, s)
+
+    def test_card_shop_catalog_uses_the_registered_campaign_namespace(self):
+        s = read("StartingDecks.cs")
+        self.assertNotIn('Definition("CampaignRegistry")', s)
+        self.assertIn('Load("GameDefinitions", "Jade.GameDefinitions.Campaign.CampaignRegistry")', s)
+
     def test_staged_hand_only_with_backpack_preserved(self):
         s = read("StartingDecks.cs")
         for token in ('GetCardDefinition', 'developerCard', 'GenerateNewCardInstanceId', 'TryAdd',

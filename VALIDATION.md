@@ -1,4 +1,10 @@
-# v0.6.42-alpha validation
+# v0.6.43-alpha validation
+
+## v0.6.43 Starting Decks native binding correction
+
+User's v0.6.42 screenshot shows a TypeLoadException for Jade.GameModel.GameMode in Jade.GameModel.dll, so the feature stops before the native hooks are attached. Verified the supplied metadata image/type table: Jade.GameModel.GameMode belongs to SharedTypes.dll, whereas GameState, Inventory and SpawnData belong to Jade.GameModel.dll. AppStatePlaying.StartNewCampaign (0x06000405) takes that enum and int and returns AppStatePlaying. The corrected binding selects the unique matching instance method from its actual reflected parameter types, without loading the enum by a guessed assembly. The optional CardShopHelper registry constructor also now uses Jade.GameDefinitions.Campaign.CampaignRegistry from GameDefinitions.dll, confirmed by the metadata. Other mandatory native type names/assemblies were checked against the same table. No change to deck staging or session safety.
+
+Two new regression contracts failed on v0.6.42 and pass afterward; all 101 local Dev Tools/release Python checks pass. Windows interop, dotnet and the game runtime are unavailable here. Confirm that F10 > Decks opens in v0.6.43 without the reported type error and continue the v0.6.42 fresh-campaign acceptance checks. BepInEx should report the actual resolved GameMode assembly when the hooks attach.
 
 ## v0.6.42 custom Starting Decks
 
