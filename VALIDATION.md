@@ -1,4 +1,10 @@
-# v0.6.45-alpha validation
+# v0.6.46-alpha validation
+
+## v0.6.46 fresh campaign native state binding
+
+The supplied v0.6.44 log records the RequestHandlerSelectHero constructor native patch-backend failure ("Derived classes must provide an implementation"). v0.6.45 still depended on this constructor to arm freshState; without it, MatchLocalState rejects every recorded spawn. Verified native metadata and code registration: AppStatePlaying.StartNewCampaign (0x06000405, 0x1821D01F0) installs its init delegate. The actual new-campaign delegate (0x06000428, 0x1821E6EB0) constructs the initial GameState, calls SetupDependendencies(GameState) at 0x1821E7023 (method 0x0600040B, 0x1821CFF50), then calls RequestToParticipate. SetupDependendencies passes that state and the app's network room to RoomSession.CreateNew (0x06000772, call at 0x1821CFFBD), before storing the room session. The new prefix captures the exact native initial state only for the previously captured fresh app and local room; existing/resumed and exit paths clear it. At recorded creation, the native spawner state and session, connected host, one-player local room, selected owner and character sheet still must match. No changes to native inventory staging or the v0.6.45 menu crash mitigation. The other potential failure boundaries now have bounded diagnostic entries, including unmatched hashed saved character keys and applied count before play.
+
+Three new source contracts failed against v0.6.45 and pass with v0.6.46. All 109 local Python Dev Tools/release checks pass. .NET SDK and the live Windows game are unavailable; actual deck application and the exact cause of the reported v0.6.45 nonapplication remain to be verified. Test two saved heroes with different decks in a new disposable local solo adventure, within hand capacity, and verify both before first play. In BepInEx, expect "new local campaign captured", "Native fresh campaign state captured through SetupDependendencies", "recorded hero spawn: matched saved deck", "Starting deck ready", and the first-board applied count. If no deck appears, collect the full new log to identify the failing boundary. Verify the existing resume, later-board and optional Starting Form tests.
 
 ## v0.6.45 Starting Decks crash mitigation
 

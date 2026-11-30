@@ -16,15 +16,16 @@ internal static class StartingDecks
     private static ModuleContext ctx;
     private static StartingDeckStore store;
     private static int mainThread;
-    private static Type stateType, roomType, registryType, cardType, cardIdType, cardStateType, inventoryType, handType, pieceType;
+    private static Type appType, stateType, roomType, registryType, cardType, cardIdType, cardStateType, inventoryType, handType, pieceType;
     private static ConstructorInfo inventoryCtor, cardIdCtor;
     private static MethodInfo inventorySetter, addToHand, addExisting, nextCardId, lookup;
     private static MethodInfo loadedAssetsGetter, startupCardRegistryGetter;
-    private static Il2CppObjectBase freshRoom, freshState, recordingSpawner;
+    private static Il2CppObjectBase freshApp, freshRoom, freshState, recordingSpawner;
     private static bool initialClosed;
     private static string freshSession, firstStage;
     private static readonly Dictionary<string, StartingDeckAssignment> choices = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, StartingDeckAssignment> applied = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> scopeDiagnostics = new(StringComparer.Ordinal);
     private static readonly List<StartingDeckCard> catalog = new();
     private static readonly List<HeroStartingForms.Choice> heroes = new();
     private static readonly List<StartingDeckCard> draft = new();
@@ -71,7 +72,7 @@ internal static class StartingDecks
             stateType = Model("GameState");
             roomType = Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom");
             var roomInterface = Load("Jade.Networking", "Jade.Networking.INetworkRoom");
-            var app = Load("Jade.Application", "Jade.Application.AppStatePlaying");
+            var app = appType = Load("Jade.Application", "Jade.Application.AppStatePlaying");
             var spawner = Logic("PieceSpawner");
             pieceType = Model("Piece");
             registryType = Definition("CardRegistry"); cardType = Definition("CardDefinition");
@@ -122,17 +123,18 @@ internal static class StartingDecks
                 recorded = method;
             }
             if (start == null || resume == null || recorded == null) throw new InvalidOperationException("Fresh hero record path unavailable.");
-            var select = Logic("RequestHandlerSelectHero").GetConstructor(new[] {
-                stateType, Load("Jade.Messaging", "Jade.Messaging.IViewEventPlayer"),
-                Logic("PlayerPieceBalancer"), roomInterface, Logic("CardShopHelper") });
-            if (select == null) throw new InvalidOperationException("Native hero-selection room capture unavailable.");
+            // Native fresh-campaign init delegate creates the GameState and
+            // calls this ordinary method before RequestToParticipate. Unlike
+            // the RequestHandlerSelectHero constructor, it has a native body
+            // that can be detoured by the IL2CPP Harmony backend.
+            var setup = Exact(app, "SetupDependendencies", typeof(void), stateType);
             var spawn = Exact(spawner, "SpawnPieceInternal", pieceType, spawnData, typeof(int));
             store = new StartingDeckStore(Path.Combine(context.DataDirectory, "starting-decks.json"));
             // Fail closed until every required hook has been installed.
             context.Patches.Patch(resume, prefix: Hook(nameof(ClearCampaign)));
             context.Patches.Patch(exit, prefix: Hook(nameof(ClearCampaign)));
             context.Patches.Patch(start, postfix: Hook(nameof(CaptureNewCampaign)));
-            context.Patches.Patch(select, postfix: Hook(nameof(CaptureSelectionState)));
+            context.Patches.Patch(setup, prefix: Hook(nameof(CaptureSetupState)));
             context.Patches.Patch(recorded, prefix: Hook(nameof(BeginRecordedSpawn)), finalizer: Hook(nameof(EndRecordedSpawn)));
             context.Patches.Patch(spawn, postfix: Hook(nameof(ApplySpawnDeck)));
             ctx = context;
@@ -155,7 +157,7 @@ internal static class StartingDecks
             }
             catch (Exception ex) { context.Log.LogWarning("BMF Starting Decks startup catalog: " + ex.GetBaseException().Message); }
             Status = "Choose a saved hero and build a deck for the next new adventure.";
-            context.Log.LogInfo("BMF Starting Decks: native fresh hero record hook attached; GameMode from " +
+            context.Log.LogInfo("BMF Starting Decks: native fresh hero record and SetupDependendencies hooks attached; GameMode from " +
                 start.GetParameters()[0].ParameterType.Assembly.GetName().Name + ".");
         }
         catch (Exception ex)
@@ -177,9 +179,9 @@ internal static class StartingDecks
     }
     private static void ClearCampaign()
     {
-        freshRoom = freshState = recordingSpawner = null;
+        freshApp = freshRoom = freshState = recordingSpawner = null;
         initialClosed = false; freshSession = firstStage = null;
-        choices.Clear(); applied.Clear();
+        choices.Clear(); applied.Clear(); scopeDiagnostics.Clear();
     }
     internal static void Disable() { refreshPending = false; choices.Clear(); applied.Clear(); recordingSpawner = null; initialClosed = true; }
 
@@ -187,32 +189,68 @@ internal static class StartingDecks
     {
         if (!Bound) return;
         ClearCampaign();
-        if (!Enabled || __1 != 1) return;
+        if (!Enabled) return;
+        if (__1 != 1)
+        {
+            Report("New campaign skipped: expected one local player, got " + __1 + ".", true);
+            return;
+        }
         try
         {
+            freshApp = Cast(__instance, appType);
             freshRoom = Cast(Call(__instance, "get_NetworkRoom"), roomType);
-            if (freshRoom == null) return;
+            if (freshApp == null || freshRoom == null)
+            {
+                ClearCampaign();
+                Report("New campaign skipped: native local playing state/room unavailable.", true);
+                return;
+            }
             // Snapshot preferences before the new adventure. Edits made in
             // that adventure affect the next one, not an already chosen deck.
             foreach (var item in store.List()) choices.Add(item.CharacterKey, item);
-            Report("Starting Decks: new local campaign captured (" + choices.Count + " saved decks).");
+            Report("Starting Decks: new local campaign captured (" + choices.Count + " saved decks). Waiting for native state setup.");
         }
         catch (Exception ex) { ClearCampaign(); Report(ex.GetBaseException().Message, true); }
     }
 
-    private static void CaptureSelectionState(object __0, object __3)
+    private static void CaptureSetupState(object __instance, object __0)
     {
-        if (!Bound || freshRoom == null) return;
+        if (!Enabled || freshApp == null || choices.Count == 0 || initialClosed) return;
         try
         {
-            var nativeRoom = Cast(__3, roomType);
+            if (!SameNative(__instance, freshApp)) return;
+            var room = Cast(Call(__instance, "get_NetworkRoom"), roomType);
             var state = Cast(__0, stateType);
-            if (!SameNative(nativeRoom, freshRoom) || state == null) return;
-            if (freshState != null && !SameNative(freshState, state))
-            { ClearCampaign(); return; }
+            if (!SameNative(room, freshRoom) || state == null)
+            {
+                ClearCampaign();
+                Report("Native state setup rejected: fresh local room/state changed.", true);
+                return;
+            }
+            // SetupDependendencies receives the actual new state passed to
+            // RoomSession.CreateNew; it precedes the first participation.
+            // A resumed session never arms freshApp.
+            if (freshState != null)
+            {
+                if (!SameNative(freshState, state))
+                {
+                    ClearCampaign();
+                    Report("Native state setup rejected: state replaced.", true);
+                }
+                return;
+            }
+            if (Get(state, "state")?.ToString() != "InitialState")
+            {
+                ClearCampaign();
+                Report("Native state setup rejected: not a new initial game.", true);
+                return;
+            }
             freshState = state;
+            var session = Get(state, "sessionId") as string;
+            freshSession = string.IsNullOrWhiteSpace(session) ? null : session;
+            Report("Native fresh campaign state captured through SetupDependendencies.");
         }
-        catch (Exception ex) { ClearCampaign(); Report(ex.GetBaseException().Message, true); }
+        catch (Exception ex) { ClearCampaign(); Report("Native state setup: " + ex.GetBaseException().Message, true); }
     }
     private static void CaptureStartupCatalog(object __instance)
     {
@@ -239,19 +277,40 @@ internal static class StartingDecks
         catch (Exception ex) { ctx.Log.LogWarning("BMF Starting Decks loaded assets: " + ex.GetBaseException().Message); }
     }
 
-    private static bool MatchLocalState(object state)
+    private static bool MatchLocalState(object state) => TryMatchLocalState(state, out _);
+
+    private static bool TryMatchLocalState(object state, out string reason)
     {
-        if (!Bound || !SameNative(state, freshState) || freshRoom == null || !Enabled ||
-            Call(freshRoom, "get_NumPlayers") is not int count || count != 1 ||
-            Call(freshRoom, "IsConnected") is not bool connected || !connected || Call(freshRoom, "IsHost") is not bool host || !host ||
-            Call(state, "IsInMultiplayerContext") is not bool multiplayer || multiplayer ||
+        reason = "feature disabled or unverified";
+        if (!Enabled) return false;
+        reason = "native fresh state not captured";
+        if (freshState == null) return false;
+        reason = "spawner state differs from fresh game state";
+        if (!SameNative(state, freshState)) return false;
+        reason = "native local room unavailable";
+        if (freshApp == null || freshRoom == null ||
+            !SameNative(Cast(Call(freshApp, "get_NetworkRoom"), roomType), freshRoom)) return false;
+        reason = "not a connected one-player local host";
+        if (Call(freshRoom, "get_NumPlayers") is not int count || count != 1 ||
+            Call(freshRoom, "IsConnected") is not bool connected || !connected ||
+            Call(freshRoom, "IsHost") is not bool host || !host) return false;
+        reason = "game state is not local solo";
+        if (Call(state, "IsInMultiplayerContext") is not bool multiplayer || multiplayer ||
             Call(Get(state, "players"), "get_Count") is not int players || players != 1 ||
-            Call(Get(state, "offlinePlayers"), "get_Count") is not int offline || offline != 0)
-            return false;
+            Call(Get(state, "offlinePlayers"), "get_Count") is not int offline || offline != 0) return false;
         string mode = Get(state, "gameMode")?.ToString(), session = Get(state, "sessionId") as string;
+        reason = "unsupported mode or missing session identity";
         if ((mode != "SinglePlayer" && mode != "Multiplayer") || string.IsNullOrWhiteSpace(session)) return false;
         if (freshSession == null) freshSession = session;
-        return freshSession == session;
+        reason = "native session changed";
+        if (freshSession != session) return false;
+        reason = null;
+        return true;
+    }
+    private static void ScopeDiagnostic(string message)
+    {
+        if (scopeDiagnostics.Count < 64 && scopeDiagnostics.Add(message))
+            ctx?.Log.LogInfo("BMF Starting Decks: " + message);
     }
     private static string Stage(object state)
     {
@@ -278,7 +337,11 @@ internal static class StartingDecks
         try
         {
             if (Get(freshState, "state")?.ToString() != "PlayingLevel") return;
-            initialClosed = true;
+            if (!initialClosed)
+            {
+                ScopeDiagnostic("first playable board reached; applied=" + applied.Count + ", remaining saved choices=" + choices.Count + ".");
+                initialClosed = true;
+            }
             if (firstStage == null && MatchLocalState(freshState)) firstStage = Stage(freshState);
         }
         catch (Exception ex) { ClearCampaign(); Report("Starting Decks scope lost: " + ex.GetBaseException().Message, true); }
@@ -300,11 +363,22 @@ internal static class StartingDecks
     {
         __state = recordingSpawner;
         recordingSpawner = null;
-        if (!Enabled) return;
+        if (!Enabled || choices.Count == 0 || initialClosed) return;
         try
         {
             var state = Get(__instance, "gameState");
-            if (BeforeFirstBoard(state)) recordingSpawner = __instance as Il2CppObjectBase;
+            if (!TryMatchLocalState(state, out var reason))
+            {
+                ScopeDiagnostic("recorded hero spawn: skipped (" + reason + ").");
+                return;
+            }
+            if (!BeforeFirstBoard(state))
+            {
+                ScopeDiagnostic("recorded hero spawn: skipped (phase " + Get(state, "state") + ").");
+                return;
+            }
+            recordingSpawner = __instance as Il2CppObjectBase;
+            ScopeDiagnostic("recorded hero spawn: verified fresh local state, phase " + Get(state, "state") + ".");
         }
         catch (Exception ex) { Report("Recorded hero scope: " + ex.GetBaseException().Message, true); }
     }
@@ -359,13 +433,32 @@ internal static class StartingDecks
                 Get(__result, "isTransformedPiece") is not bool form || form ||
                 Get(__result, "team")?.ToString() != "Players" ||
                 Get(__result, "isCreatureNonNpc") is not bool creature || !creature ||
-                Get(__result, "isPOI") is not bool poi || poi) return;
+                Get(__result, "isPOI") is not bool poi || poi)
+            {
+                ScopeDiagnostic("recorded hero spawn: not a verified original player hero.");
+                return;
+            }
             if (Call(Get(__0, "owner"), "get_Id") is not ulong spawnOwner ||
                 Call(Get(__result, "ownerId"), "get_Id") is not ulong pieceOwner || spawnOwner != pieceOwner ||
                 Call(Get(__0, "characterSheetId"), "get_Id") as string != Call(Get(__result, "characterSheetId"), "get_Id") as string ||
-                HeroFormPersistence.Key(Get(__0, "pieceTypeId")) != HeroFormPersistence.Key(Get(__result, "typeId"))) return;
+                HeroFormPersistence.Key(Get(__0, "pieceTypeId")) != HeroFormPersistence.Key(Get(__result, "typeId")))
+            {
+                ScopeDiagnostic("recorded hero spawn: native owner, sheet or type does not match spawn data.");
+                return;
+            }
             string key = CharacterKey(state, __result);
-            if (key == null || applied.ContainsKey(key) || !choices.TryGetValue(key, out var assignment)) return;
+            if (key == null)
+            {
+                ScopeDiagnostic("recorded hero spawn: saved character identity unavailable.");
+                return;
+            }
+            if (applied.ContainsKey(key)) return;
+            if (!choices.TryGetValue(key, out var assignment))
+            {
+                ScopeDiagnostic("recorded hero spawn: no matching saved deck for character [" + key.Substring(0, 6) + "].");
+                return;
+            }
+            ScopeDiagnostic("recorded hero spawn: matched saved deck [" + key.Substring(0, 6) + "] with " + assignment.Cards.Length + " cards.");
             // Consume once even when native validation fails; no repeated
             // inventory resets whenever a hero is deselected and reselected.
             choices.Remove(key);

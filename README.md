@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.45-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.46-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,10 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.46 — Apply saved decks at fresh hero creation
+
+Fixes the fresh-session capture dependency on the RequestHandlerSelectHero constructor, which the supplied BepInEx log showed falling back from the IL2CPP native patch backend. The framework now captures the exact fresh GameState from AppStatePlaying.SetupDependendencies before hero participation, matching the AppStatePlaying instance and native local room captured by StartNewCampaign. The existing verified, single-player recorded spawn, exact hero and card identity, capacity, and staged-inventory checks remain in place. Each hero has its own saved starting deck. No reset occurs for resumed games or later boards. The BepInEx log now identifies new campaign capture, native state setup, matched/missing deck keys, recorded-spawn rejection reasons, and the first-board applied count. Existing deck preferences and the safe main-menu asset scan are unchanged. Windows game testing is pending.
 
 ## v0.6.45 — Starting Decks crash mitigation
 
