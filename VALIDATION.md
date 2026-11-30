@@ -1,4 +1,12 @@
-# v0.6.49-alpha validation
+# v0.6.50-alpha validation
+
+## v0.6.50 remove manual enemy movement
+
+Removed the Level Editor's fourth action, manual movement mode, selection/confirmation state, and native manual enemy dispatch branch. The internal helper remains exclusively for authorized automatic hero relocation; Developer mode no longer controls it. Replaced obsolete enemy movement source tests with removal and preservation contracts. Historical enemy movement acceptance instructions are superseded. Targeted source checks only; full regression suite, Windows compilation and in-game verification remain pending.
+
+Acceptance: Level Editor has Refresh, Place on map and Remove on map only; placement/removal and Hero Forms targeting continue to work. Test Starting Forms and carry-over relocation in a disposable local solo adventure with Developer mode off and verify only authorized original heroes may move. Confirm saved custom decks remain unchanged.
+
+
 
 ## v0.6.49 gameplay boundary corrections
 
