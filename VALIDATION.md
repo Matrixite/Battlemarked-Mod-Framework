@@ -1,4 +1,10 @@
-# v0.6.50-alpha validation
+# v0.6.51-alpha validation
+
+## v0.6.51 default hand capacity
+
+Changed the common hand size default from 12 to 10, and made both the configuration binding and reset label use that constant. Existing saved configuration is preserved. Targeted source checks confirm the shared default and reset path; updated source regression and core test expectations. Full suite, Windows compilation and in-game acceptance not run here. Verify a fresh configuration defaults to 10, Reset (10) restores 10 on an existing installation, and a custom saved limit is retained across restart.
+
+
 
 ## v0.6.50 remove manual enemy movement
 

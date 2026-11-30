@@ -53,7 +53,7 @@ internal sealed class ModMenu
         recurringCardsEnabled = config.Bind("Menu", "RecurringCardsEnabled", true, "Enable per-card recurring choices on verified local solo boards. Requires running House rules; choices are session-only.");
         handSizeEnabled = config.Bind("Menu", "HandSizeEnabled", false, "Override the hand capacity for verified local solo heroes. Requires running House rules; applies live.");
         startingDecksEnabled = config.Bind("Menu", "StartingDecksEnabled", false, "Enable saved custom starting decks on new verified local solo adventures. Requires running House Rules; never resets a loaded or existing deck.");
-        maxHandSize = config.Bind("Menu", "MaxHandSize", 12, "Maximum cards in a hero hand (1–30) while Hand Size is enabled.");
+        maxHandSize = config.Bind("Menu", "MaxHandSize", HandSizePolicy.Default, "Maximum cards in a hero hand (1–30) while Hand Size is enabled.");
         open = config.Bind("Menu", "StartOpen", false, "Open menu automatically; fallback if F10 is unavailable.").Value;
         savedX = config.Bind("Menu", "PositionX", -1, "Last menu left position in pixels; -1 centers horizontally.");
         savedY = config.Bind("Menu", "PositionY", -1, "Last menu top position in pixels; -1 centers vertically.");
@@ -400,7 +400,7 @@ internal sealed class ModMenu
                 if (Small(162, 85, 65, "-1")) ChangeHandSize(-1);
                 if (Small(162, 155, 65, "+1")) ChangeHandSize(1);
                 if (Small(162, 225, 65, "+5")) ChangeHandSize(5);
-                if (Small(162, 295, 100, "Reset (12)")) SaveHandSize(HandSizePolicy.Default);
+                if (Small(162, 295, 100, "Reset (" + HandSizePolicy.Default + ")")) SaveHandSize(HandSizePolicy.Default);
                 Label(209, "Applies live to the whole party; backpack is unchanged.");
                 Label(239, "Lower limits do not delete held cards; normal additions stop at the limit.");
                 Label(269, "Disable Hand Size in Mods to restore normal capacity rules.");

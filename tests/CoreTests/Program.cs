@@ -74,6 +74,7 @@ foreach (bool handSizeEnabled in new[] { false, true })
     Check(MenuModuleVisibility.IsTabVisible("Recurring Cards", developerMode, houseRulesEnabled, true, true, handSizeEnabled),
         "Hand Size does not hide Recurring Cards");
 }
+Check(HandSizePolicy.Default == 10, "default hand capacity is ten");
 Check(HandSizePolicy.Clamp(int.MinValue) == 1 && HandSizePolicy.Clamp(int.MaxValue) == 30, "hand size bounds");
 for (int cap = 1; cap <= 30; cap++)
 {
