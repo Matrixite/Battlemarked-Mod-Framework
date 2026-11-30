@@ -1,4 +1,10 @@
-# v0.6.44-alpha validation
+# v0.6.45-alpha validation
+
+## v0.6.45 Starting Decks crash mitigation
+
+User log LogOutput(20261130-200323).log confirms 0.6.44, verified game 7.2.39817-release, successful main menu/starting deck hook setup, and ends with "game startup card registry available before campaign." No managed deck exception or native crash stack was included. Opening Decks triggers the new native generic enumeration path in v0.6.44; that is the strongest suspected failure boundary, not a confirmed native crash location. Removed registry retention/enumeration and its unused catalog capture hooks in favor of the existing DebugWorkspace loaded Unity asset scan pattern, retaining only managed card identities. Native scan runs on normal update rather than GUI render. Separate before/after hero and card discovery log markers support further isolation. Exact registry validation during fresh spawn is untouched.
+
+Three new source contracts fail against 0.6.44 and pass against 0.6.45. All 106 local Python checks (93 Dev Tools, 13 release) pass. One obsolete CardShopHelper catalog-hook contract was removed because that optional hook no longer exists. The live Windows game and .NET SDK remain unavailable. Acceptance: install 0.6.45, restart, open Decks at the main menu, verify the game stays open and the list contains local saved heroes and card candidates. Refresh, save cards for distinct heroes and perform the existing new local adventure checks. If a crash recurs, capture the complete BepInEx log and Unity Player.log or crash report before restarting.
 
 ## v0.6.44 main-menu Starting Decks
 

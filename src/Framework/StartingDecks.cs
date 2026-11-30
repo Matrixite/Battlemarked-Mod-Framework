@@ -20,7 +20,7 @@ internal static class StartingDecks
     private static ConstructorInfo inventoryCtor, cardIdCtor;
     private static MethodInfo inventorySetter, addToHand, addExisting, nextCardId, lookup;
     private static MethodInfo loadedAssetsGetter, startupCardRegistryGetter;
-    private static Il2CppObjectBase freshRoom, freshState, recordingSpawner, catalogRegistry;
+    private static Il2CppObjectBase freshRoom, freshState, recordingSpawner;
     private static bool initialClosed;
     private static string freshSession, firstStage;
     private static readonly Dictionary<string, StartingDeckAssignment> choices = new(StringComparer.Ordinal);
@@ -30,7 +30,7 @@ internal static class StartingDecks
     private static readonly List<StartingDeckCard> draft = new();
     private static string selected, filter = "";
     private static int catalogPage, deckPage;
-    private static bool refreshed, lastMenuActive;
+    private static bool refreshed, lastMenuActive, refreshPending, startupRegistryObserved;
     private static long lastMenuGeneration;
     private static DateTime nextRefresh;
     internal static string Status { get; private set; } = "Starting Decks unavailable.";
@@ -154,18 +154,6 @@ internal static class StartingDecks
                 context.Log.LogInfo("BMF Starting Decks: startup card registry hooks attached.");
             }
             catch (Exception ex) { context.Log.LogWarning("BMF Starting Decks startup catalog: " + ex.GetBaseException().Message); }
-            // Catalog hooks are read-only and optional. Missing a registry
-            // load must not disable the actual starter-inventory path.
-            try
-            {
-                var registryLoad = Exact(registryType, "LoadWith", typeof(void), cardType);
-                context.Patches.Patch(registryLoad, postfix: Hook(nameof(CaptureCatalog)));
-                var shop = Logic("CardShopHelper").GetConstructor(new[] { stateType,
-                    Definition("PieceRegistry"), registryType, Load("GameDefinitions", "Jade.GameDefinitions.Campaign.CampaignRegistry"),
-                    Definition("CardShopConfig"), Load("Jade.Messaging", "Jade.Messaging.IViewEventPlayer"), Logic("IPieceSpawner") });
-                if (shop != null) context.Patches.Patch(shop, postfix: Hook(nameof(CaptureShopCatalog)));
-            }
-            catch (Exception ex) { context.Log.LogWarning("BMF Starting Decks optional catalog capture: " + ex.GetBaseException().Message); }
             Status = "Choose a saved hero and build a deck for the next new adventure.";
             context.Log.LogInfo("BMF Starting Decks: native fresh hero record hook attached; GameMode from " +
                 start.GetParameters()[0].ParameterType.Assembly.GetName().Name + ".");
@@ -181,7 +169,7 @@ internal static class StartingDecks
     internal static void Stop()
     {
         ClearCampaign();
-        ctx = null; store = null; catalogRegistry = null;
+        ctx = null; store = null; refreshPending = startupRegistryObserved = false;
         catalog.Clear(); heroes.Clear(); draft.Clear(); selected = null; refreshed = lastMenuActive = false;
         lastMenuGeneration = -1; nextRefresh = DateTime.MinValue; loadedAssetsGetter = startupCardRegistryGetter = null;
         filter = ""; catalogPage = deckPage = 0;
@@ -193,7 +181,7 @@ internal static class StartingDecks
         initialClosed = false; freshSession = firstStage = null;
         choices.Clear(); applied.Clear();
     }
-    internal static void Disable() { choices.Clear(); applied.Clear(); recordingSpawner = null; initialClosed = true; }
+    internal static void Disable() { refreshPending = false; choices.Clear(); applied.Clear(); recordingSpawner = null; initialClosed = true; }
 
     private static void CaptureNewCampaign(object __instance, int __1)
     {
@@ -238,21 +226,17 @@ internal static class StartingDecks
         try
         {
             var registry = startupCardRegistryGetter.Invoke(__0, null);
-            CaptureCatalog(registry);
-            if (catalogRegistry != null)
+            if (registry is Il2CppObjectBase native && native.Pointer != IntPtr.Zero &&
+                registryType.IsInstanceOfType(native) && !startupRegistryObserved)
+            {
+                // Observe readiness only. Do not retain a native registry
+                // or walk its generic dictionaries/enumerators later.
+                startupRegistryObserved = true;
+                refreshed = false;
                 ctx.Log.LogInfo("BMF Starting Decks: game startup card registry available before campaign.");
+            }
         }
         catch (Exception ex) { ctx.Log.LogWarning("BMF Starting Decks loaded assets: " + ex.GetBaseException().Message); }
-    }
-    private static void CaptureShopCatalog(object __2) => CaptureCatalog(__2);
-    private static void CaptureCatalog(object __instance)
-    {
-        if (Bound && __instance is Il2CppObjectBase native && native.Pointer != IntPtr.Zero &&
-            registryType.IsInstanceOfType(native) && !SameNative(catalogRegistry, native))
-        {
-            catalogRegistry = native;
-            refreshed = false;
-        }
     }
 
     private static bool MatchLocalState(object state)
@@ -283,8 +267,14 @@ internal static class StartingDecks
     // resumptions cannot reapply the custom deck or its Starting Form override.
     internal static void Tick()
     {
-        if (!Bound || freshState == null) return;
+        if (!Bound) return;
         if (!Enabled) { Disable(); return; }
+        if (refreshPending)
+        {
+            refreshPending = false;
+            Refresh();
+        }
+        if (freshState == null) return;
         try
         {
             if (Get(freshState, "state")?.ToString() != "PlayingLevel") return;
@@ -313,8 +303,6 @@ internal static class StartingDecks
         if (!Enabled) return;
         try
         {
-            var registry = Cast(Get(__instance, "cardRegistry"), registryType);
-            if (registry != null) catalogRegistry = registry;
             var state = Get(__instance, "gameState");
             if (BeforeFirstBoard(state)) recordingSpawner = __instance as Il2CppObjectBase;
         }
@@ -464,75 +452,27 @@ internal static class StartingDecks
     private static int CompareCards(StartingDeckCard a, StartingDeckCard b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
     private static void ReadCatalog()
     {
-        // Registry definitions are preferred. If not yet loaded on the menu,
-        // loaded CardDefinition assets are only previews: exact registration
-        // is mandatory in the native spawn path.
+        // Follow the existing Dev Tools card browser: inspect loaded Unity
+        // assets, not native generic dictionary values or interface iterators.
+        // The log confirmed the startup registry was present at the main menu.
+        // Managed previews retain only strings; ResolveCards revalidates the
+        // exact native registration at fresh hero spawn.
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var card in catalog) seen.Add(card.Key);
-        try
-        {
-            if (catalogRegistry != null)
+        if (!typeof(UObject).IsAssignableFrom(cardType))
+            throw new InvalidOperationException("Expected a Unity CardDefinition asset.");
+        var cast = LevelEditor.FindCast(cardType);
+        var assets = Resources.FindObjectsOfTypeAll(Il2CppType.From(cardType));
+        int inspected = 0;
+        if (assets != null)
+            foreach (var asset in assets)
             {
-                var definitions = Call(catalogRegistry, "get_CardDefinitions");
-                // the native return is IEnumerable<CardDefinition>; use its
-                // typed generic enumerator (not the non-generic overload).
-                ReadDefinitions(definitions, seen);
+                if (++inspected > MaxCatalog || catalog.Count >= MaxCatalog) break;
+                if (asset == null) continue;
+                try { AddCatalog(cast.Invoke(asset, null), seen); }
+                catch { /* Ignore an unreadable or invalid Unity object. */ }
             }
-        }
-        catch { }
-        try
-        {
-            // Some generated interop versions expose the dictionary's value
-            // collection more directly than IEnumerable<CardDefinition>.
-            if (catalogRegistry != null)
-                ReadDefinitions(Call(Get(catalogRegistry, "cardDefinitions"), "get_Values"), seen);
-        }
-        catch { }
-        try
-        {
-            var assets = Resources.FindObjectsOfTypeAll(Il2CppType.From(cardType));
-            int inspected = 0;
-            if (assets != null)
-                foreach (var asset in assets)
-                {
-                    if (++inspected > MaxCatalog || catalog.Count >= MaxCatalog) break;
-                    AddCatalog(asset, seen);
-                }
-        }
-        catch { }
         catalog.Sort(CompareCards);
-    }
-    private static void ReadDefinitions(object definitions, HashSet<string> seen)
-    {
-        if (definitions == null) return;
-        var enumerable = definitions.GetType();
-        MethodInfo getEnumerator = null;
-        foreach (var method in enumerable.GetMethods(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (method.Name != "GetEnumerator" || method.GetParameters().Length != 0 || method.ContainsGenericParameters) continue;
-            if (getEnumerator == null || (method.ReturnType.IsGenericType &&
-                method.ReturnType.GetGenericArguments().Length == 1 && method.ReturnType.GetGenericArguments()[0] == cardType))
-                getEnumerator = method;
-        }
-        if (getEnumerator == null) return;
-        var iterator = getEnumerator.Invoke(definitions, null);
-        try
-        {
-            if (iterator == null) return;
-            object mover = iterator;
-            if (iterator.GetType().GetMethod("MoveNext", Type.EmptyTypes) == null)
-                mover = Cast(iterator, typeof(Il2CppSystem.Collections.IEnumerator));
-            if (mover == null) return;
-            var current = iterator.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                .FirstOrDefault(m => m.Name == "get_Current" && m.ReturnType == cardType && m.GetParameters().Length == 0);
-            for (int i = 0; i < MaxCatalog && Call(mover, "MoveNext") is bool more && more; i++)
-                AddCatalog(current != null ? current.Invoke(iterator, null) : Call(mover, "get_Current"), seen);
-        }
-        finally
-        {
-            try { iterator?.GetType().GetMethod("Dispose", Type.EmptyTypes)?.Invoke(iterator, null); }
-            catch { }
-        }
     }
     private static List<HeroStartingForms.Choice> ReadHeroes()
     {
@@ -569,6 +509,15 @@ internal static class StartingDecks
         }
         return result;
     }
+    // GUI drawing only schedules a refresh. Native reads run on the next
+    // normal Unity update, just like the existing debug asset browser.
+    private static void RequestRefresh()
+    {
+        if (!Enabled || refreshPending) return;
+        refreshPending = true;
+        refreshed = true;
+        Status = "Loading saved heroes and cards...";
+    }
     private static void Refresh()
     {
         if (!Enabled) return;
@@ -576,7 +525,9 @@ internal static class StartingDecks
         refreshed = true;
         try
         {
+            Report("Deck refresh: reading saved heroes");
             var available = ReadHeroes();
+            Report("Deck refresh: saved heroes=" + available.Count);
             heroes.Clear();
             heroes.AddRange(available);
             foreach (var saved in store.List())
@@ -585,7 +536,9 @@ internal static class StartingDecks
                 foreach (var hero in heroes) if (hero.Key == saved.CharacterKey) { present = true; break; }
                 if (!present) heroes.Add(new HeroStartingForms.Choice { Key = saved.CharacterKey, Name = saved.HeroName, Present = false });
             }
-            ReadCatalog(); // Retain managed card previews from earlier loaded registries.
+            Report("Deck refresh: scanning loaded card assets");
+            ReadCatalog();
+            Report("Deck refresh: card candidates=" + catalog.Count);
             string key = selected;
             selected = null;
             for (int i = 0; i < heroes.Count; i++)
@@ -594,7 +547,7 @@ internal static class StartingDecks
                 selected = key; // Preserve unsaved edits during transient storage loading.
             if (selected == null && heroes.Count > 0) SelectHero(0);
             Status = catalog.Count == 0
-                ? "Waiting for the game startup card registry. Retrying automatically; see BepInEx log if empty."
+                ? "Waiting for loaded card assets. Retrying automatically; see BepInEx log if empty."
                 : available.Count + " local saved heroes | " + catalog.Count + " card candidates. Save before starting a new campaign.";
         }
         catch (Exception ex) { Report("Refresh: " + ex.GetBaseException().Message, true); }
@@ -632,8 +585,8 @@ internal static class StartingDecks
             refreshed = false;
         }
         if (!refreshed || (menuActive && (catalog.Count == 0 || !heroes.Any(hero => hero.Present)) &&
-            DateTime.UtcNow >= nextRefresh)) Refresh();
-        if (GUI.Button(new Rect(x + 12, y + 95, 115, 25), "Refresh")) Refresh();
+            DateTime.UtcNow >= nextRefresh)) RequestRefresh();
+        if (GUI.Button(new Rect(x + 12, y + 95, 115, 25), "Refresh")) RequestRefresh();
         GUI.Label(new Rect(x + 133, y + 95, width - 145, 25), (menuActive ? "Main menu | " : "") + "Starting Decks | Next new local solo adventure");
         int heroIndex = -1;
         for (int i = 0; i < heroes.Count; i++) if (heroes[i].Key == selected) { heroIndex = i; break; }

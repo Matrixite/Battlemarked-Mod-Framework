@@ -31,11 +31,6 @@ class StartingDeckTests(unittest.TestCase):
                       'p[1].ParameterType == typeof(int)', 'Ambiguous fresh campaign binding'):
             self.assertIn(token, s)
 
-    def test_card_shop_catalog_uses_the_registered_campaign_namespace(self):
-        s = read("StartingDecks.cs")
-        self.assertNotIn('Definition("CampaignRegistry")', s)
-        self.assertIn('Load("GameDefinitions", "Jade.GameDefinitions.Campaign.CampaignRegistry")', s)
-
     def test_staged_hand_only_with_backpack_preserved(self):
         s = read("StartingDecks.cs")
         for token in ('GetCardDefinition', 'developerCard', 'GenerateNewCardInstanceId', 'TryAdd',
@@ -53,7 +48,7 @@ class StartingDeckTests(unittest.TestCase):
         s = read("StartingDecks.cs")
         self.assertIn('StartingFormMenu.ReadDeckHeroes', s)
         self.assertIn('FindObjectsOfTypeAll', s)
-        self.assertIn('get_CardDefinitions', s)
+        self.assertIn('GetCardDefinition', s)
         self.assertIn('StartingDecks.TryGetStartingOverride', read("HeroFormCards.cs"))
         self.assertIn('command.StartingKey', read("HeroForms.cs"))
         self.assertIn('IsMenuActive', read("StartingFormMenu.cs"))

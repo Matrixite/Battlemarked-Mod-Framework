@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.44-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.45-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,10 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.45 — Starting Decks crash mitigation
+
+A v0.6.44 BepInEx log confirms startup registry discovery succeeds, but the game exits when the Decks tab opens, without a managed exception. The deck catalog no longer retains or enumerates native card registry dictionaries or interface iterators. It uses the existing Dev Tools approach of scanning loaded Unity CardDefinition assets with checked native casts. The tab schedules a refresh on the next normal Unity update rather than scanning inside OnGUI. The menu logs the start and result of saved-hero and card discovery separately. If the game exits again, the last "Deck refresh:" log line identifies the stage reached. The startup registry marker is diagnostic only; exact registered card identity is still verified during fresh spawn. Saved decks and the main-menu workflow are unchanged. Local source/release checks passed; native Windows crash reproduction is still pending.
 
 ## v0.6.44 — Edit Starting Decks at the main menu
 

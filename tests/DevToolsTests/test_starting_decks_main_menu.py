@@ -14,7 +14,7 @@ class MainMenuDeckTests(unittest.TestCase):
                       'CaptureStartupCatalog', 'set_LoadedAssets', 'CaptureLoadedAssets'):
             self.assertIn(token, decks)
         capture = decks[decks.index("private static void CaptureStartupCatalog") : decks.index("private static bool MatchLocalState")]
-        self.assertIn('CaptureCatalog', capture)
+        self.assertIn('startupRegistryObserved = true', capture)
         self.assertNotIn('freshRoom', capture)
         self.assertNotIn('Enabled', capture)
 
@@ -39,4 +39,4 @@ class MainMenuDeckTests(unittest.TestCase):
         self.assertIn("StartingFormMenu.IsMenuActive", draw)
         self.assertIn("nextRefresh", draw)
         self.assertIn("StartingFormMenu.MenuGeneration", draw)
-        self.assertIn("Refresh()", draw)
+        self.assertIn("RequestRefresh()", draw)
