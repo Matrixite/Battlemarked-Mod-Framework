@@ -18,6 +18,8 @@ internal sealed class LevelEditor
     private int? scene;
     private Context snapshot;
     private readonly List<Enemy> enemies = new();
+    private readonly List<Enemy> props = new();
+    private bool showProps;
     private readonly List<Enemy> matches = new();
     private readonly List<Enemy> forms = new();
     private bool showForms, startingFormsView;
@@ -67,9 +69,9 @@ internal sealed class LevelEditor
     {
         internal readonly UObject Definition;
         internal readonly string Name, Key;
-        internal readonly bool IsMonster;
-        internal Enemy(UObject definition, string name, string key, bool isMonster = false)
-        { Definition = definition; Name = name; Key = key; IsMonster = isMonster; }
+        internal readonly bool IsMonster, IsProp;
+        internal Enemy(UObject definition, string name, string key, bool isMonster = false, bool isProp = false)
+        { Definition = definition; Name = name; Key = key; IsMonster = isMonster; IsProp = isProp; }
     }
     private sealed class SpawnCommand
     {
@@ -105,11 +107,11 @@ internal sealed class LevelEditor
         cells = new TileCell[WindowSize, WindowSize];
         selectedTile = null; selectedEnemy = null; menuMonsterKey = null; pending = null;
         pendingRemoval = null; removalTarget = null; mapMode = 0; mapPickRequested = false;
-        enemies.Clear(); matches.Clear(); forms.Clear();
+        enemies.Clear(); props.Clear(); matches.Clear(); forms.Clear();
         pendingForm = null; heroTarget = null; HeroForms.Cancel();
         confirming = refresh = pan = false;
         panX = panY = enemyPage = 0;
-        filter = "";
+        filter = ""; showProps = false;
         status = "Refresh in a disposable local solo campaign.";
     }
 
@@ -296,7 +298,7 @@ internal sealed class LevelEditor
         if (full)
         {
             selectedEnemy = null;
-            enemies.Clear(); matches.Clear(); forms.Clear(); enemyPage = 0;
+            enemies.Clear(); props.Clear(); matches.Clear(); forms.Clear(); enemyPage = 0;
             try
             {
                 if (live.Registry == null) throw new InvalidOperationException("Current HUD piece registry unavailable.");
@@ -305,7 +307,7 @@ internal sealed class LevelEditor
             }
             catch (Exception ex)
             {
-                enemies.Clear(); matches.Clear(); forms.Clear();
+                enemies.Clear(); props.Clear(); matches.Clear(); forms.Clear();
                 status = "Tiles ready; " + ex.GetBaseException().Message;
                 log.LogWarning("BMF level editor enemy registry: " + ex.GetBaseException());
             }
@@ -395,6 +397,44 @@ internal sealed class LevelEditor
         return team != null && team.ToString() == "EnemyOfPlayers";
     }
 
+    // Native PieceQualities (metadata v39) distinguishes attackable props
+    // from creatures, NPCs and non-attackable teamless scenery. Restrict this
+    // first editor increment to objects the existing removal tool can target.
+    private static bool ValidateProp(Context context, UObject config, UObject definition, out object id, out object team, out string key)
+    {
+        id = team = null; key = null;
+        if (context.Registry == null || config == null || definition == null) return false;
+        var defType = Load("GameDefinitions", "Jade.GameDefinitions.PieceDefinition");
+        var idType = ModelType("PieceTypeId");
+        var teamType = ModelType("Team");
+        if (!defType.IsInstanceOfType(definition) || !teamType.IsEnum || !ConfigType().IsInstanceOfType(config)) return false;
+        if (Call(definition, "get_PlayerControllable") is not bool player || player ||
+            Call(definition, "get_IsDownable") is not bool downable || downable ||
+            Call(definition, "get_Hp") is not int hp || hp <= 0) return false;
+        id = Call(definition, "get_PieceTypeId");
+        if (!idType.IsInstanceOfType(id) || Call(id, "get_Id") is not string name || string.IsNullOrWhiteSpace(name) ||
+            Call(id, "get_Guid") is not string guid || string.IsNullOrWhiteSpace(guid)) return false;
+        key = name + " | " + guid;
+        var qualitiesType = Load("GameDefinitions", "Jade.GameDefinitions.PieceQualities");
+        var qualities = Constructor(qualitiesType, defType, ConfigType()).Invoke(new object[] { definition, config });
+        if (Call(qualities, "get_IsProp") is not bool prop || !prop ||
+            Call(qualities, "get_IsNonNpcCreature") is not bool creature || creature ||
+            Call(qualities, "get_UsesHealth") is not bool health || !health ||
+            Get(qualities, "isAttackableProp") is not bool attackable || !attackable ||
+            Get(qualities, "isNPC") is not bool npc || npc ||
+            Get(qualities, "isCreature") is not bool creatureTag || creatureTag ||
+            Get(qualities, "isNonAttackableTeamlessProp") is not bool permanent || permanent) return false;
+        // Preserve the same single-tile placement and occupancy rule as enemies.
+        var footprint = HeroForms.FormFootprint(definition, 0f);
+        if ((int)Get(footprint, "x") != 1 || (int)Get(footprint, "y") != 1) return false;
+        var registry = context.Registry;
+        if (registry.GetType().FullName != "Jade.GameDefinitions.PieceRegistry" ||
+            Require(registry.GetType(), "GetPieceDefinition", false, defType, idType)
+                .Invoke(registry, new[] { id }) is not UObject registered || registered == null || registered != definition) return false;
+        team = Require(qualitiesType, "GetDefaultNonPlayerTeam", false, teamType).Invoke(qualities, null);
+        return team != null && (team.ToString() == "None" || team.ToString() == "EnemyOfPlayers");
+    }
+
     private static bool ValidateFormDefinition(Context context, UObject config, UObject definition, out object id, out string key, out string formSize) =>
         ValidateFormDefinition(context.Registry, config, definition, false, out id, out key, out formSize);
 
@@ -460,6 +500,8 @@ internal sealed class LevelEditor
         var cast = FindCast(type);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var seenForms = new HashSet<string>(StringComparer.Ordinal);
+        var seenProps = new HashSet<string>(StringComparer.Ordinal);
+        int propSkipped = 0;
         var objects = Resources.FindObjectsOfTypeAll(Il2CppType.From(type));
         int inspected = 0, skipped = 0;
         if (objects != null)
@@ -472,6 +514,19 @@ internal sealed class LevelEditor
                     var def = cast.Invoke(obj, null) as UObject;
                     if (!showForms && ValidateEnemy(context, config, def, out _, out _, out string key) && seen.Add(key))
                         enemies.Add(new Enemy(def, def.name ?? key, key));
+                    if (!showForms)
+                    {
+                        // A missing prop binding must never suppress the existing enemy catalogue.
+                        try
+                        {
+                            if (ValidateProp(context, config, def, out _, out _, out string propKey) && seenProps.Add(propKey))
+                                props.Add(new Enemy(def, def.name ?? propKey, propKey, isProp: true));
+                        }
+                        catch (Exception ex)
+                        {
+                            if (++propSkipped == 1) log.LogWarning("BMF level editor skipped prop definition: " + ex.GetBaseException().Message);
+                        }
+                    }
                     if (showForms && plugin.HeroFormsEnabled && ValidateFormDefinition(context, config, def, out _, out string formKey, out string formSize) && seenForms.Add(formKey))
                         forms.Add(new Enemy(def, (def.name ?? formKey) + " [" + formSize + "]", formKey,
                             Call(def, "get_PlayerControllable") is bool controllable && !controllable));
@@ -482,17 +537,19 @@ internal sealed class LevelEditor
                 }
             }
         enemies.Sort(CompareEnemies);
+        props.Sort(CompareEnemies);
         forms.Sort(CompareEnemies);
         ApplyFilter();
-        status = (showForms ? forms.Count + " eligible hero forms / " : enemies.Count + " eligible enemies / ") + Math.Min(inspected, ScanLimit) + " scanned" +
+        status = (showForms ? forms.Count + " eligible hero forms / " : enemies.Count + " eligible enemies, " + props.Count + " destructible props / ") + Math.Min(inspected, ScanLimit) + " scanned" +
             (inspected > ScanLimit ? " (capped)" : "") + (skipped > 0 ? " | " + skipped + " unreadable" : "") + ".";
         log.LogInfo("BMF level editor: " + status + " Source: current HUD registry and loaded native classification config.");
+        if (!showForms && propSkipped > 0) log.LogInfo("BMF level editor: " + propSkipped + " unreadable prop candidates.");
     }
     private static int CompareEnemies(Enemy a, Enemy b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
     private void ApplyFilter()
     {
         matches.Clear();
-        foreach (var enemy in (showForms ? forms : enemies))
+        foreach (var enemy in (showForms ? forms : showProps ? props : enemies))
             if (enemy.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) || enemy.Key.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 matches.Add(enemy);
         enemyPage = 0;
@@ -576,8 +633,14 @@ internal sealed class LevelEditor
         if (!tile.Available || !board.CanSpawnPieceOnPosition(point))
             throw new InvalidOperationException("Tile no longer available for spawn.");
         var config = ResolveConfig(live);
-        if (!ValidateEnemy(live, config, command.Enemy.Definition, out var id, out var team, out string key) || key != command.Enemy.Key)
-            throw new InvalidOperationException("Enemy definition is no longer eligible.");
+        object id, team;
+        string key;
+        bool eligible = command.Enemy.IsProp
+            ? ValidateProp(live, config, command.Enemy.Definition, out id, out team, out key)
+            : ValidateEnemy(live, config, command.Enemy.Definition, out id, out team, out key);
+        if (!eligible || key != command.Enemy.Key || command.Enemy.IsProp != showProps)
+            throw new InvalidOperationException("Selected definition is no longer eligible.");
+        string kind = command.Enemy.IsProp ? "Prop" : "Enemy";
         var roomType = Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom");
         var requestType = Load("Jade.Messaging", "Jade.Messaging.IRequest");
         var messageType = Load("Jade.Messaging", "Jade.Messaging.RequestSpawnPiece");
@@ -594,18 +657,18 @@ internal sealed class LevelEditor
         if (!HouseRules.TryGetLevelEditorContext(out var final, out reason) || !live.SameSession(final))
             throw new InvalidOperationException("Session changed before dispatch: " + reason);
         send.Invoke(live.Room, new[] { request });
-        log.LogInfo("BMF level editor enemy request submitted: " + command.Enemy.Name + " at " + tile.X + "," + tile.Y);
+        log.LogInfo("BMF level editor " + (command.Enemy.IsProp ? "prop" : "enemy") + " request submitted: " + command.Enemy.Name + " at " + tile.X + "," + tile.Y);
         selectedTile = null; confirming = false;
         if (mapMode == 1)
         {
             snapshot = live;
-            status = "Enemy request submitted. Check the game; middle-click another tile.";
+            status = kind + " request submitted. Check the game; middle-click another tile.";
         }
         else
         {
             selectedEnemy = null;
             cells = new TileCell[WindowSize, WindowSize]; snapshot = null;
-            status = "Enemy request submitted. Check the game, then Refresh.";
+            status = kind + " request submitted. Check the game, then Refresh.";
         }
     }
 
@@ -885,11 +948,11 @@ internal sealed class LevelEditor
             float width = Math.Min(610f, Screen.width - 24f);
             float x = (Screen.width - width) * 0.5f, y = 10f;
             var panel = new Rect(x, y, width, 152f);
-            GUI.Box(panel, mapMode == 1 ? "BMF | Place enemy on game map" : mapMode == 3 ? "BMF | Hero forms (experimental)" : "BMF | Remove piece from game map");
+            GUI.Box(panel, mapMode == 1 ? (showProps ? "BMF | Place prop on game map" : "BMF | Place enemy on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : "BMF | Remove piece from game map");
             bool formWaiting = mapMode == 3 && HeroForms.Waiting;
             bool ready = !mapPickRequested && pending == null && pendingRemoval == null && pendingForm == null && !formWaiting;
             GUI.Label(new Rect(x + 12, y + 23, width - 24, 22), mapMode == 1 ?
-                "Enemy: " + (selectedEnemy?.Name ?? "(select enemy first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : "Enemies and destructible props only. Normal death effects apply.");
+                (showProps ? "Prop: " : "Enemy: ") + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : "Enemies and destructible props only. Normal death effects apply.");
             GUI.Label(new Rect(x + 12, y + 45, width - 24, 22), selectedTile == null ?
                 "Middle-click a tile/piece on the 3D game board." : "Selected tile (" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             float half = (width - 30) * 0.5f;
@@ -942,19 +1005,26 @@ internal sealed class LevelEditor
             void Label(float top, string value) => GUI.Label(new Rect(x + 15, y + top, inner, 22), value);
             bool Button(float top, float l, float w, string value) => GUI.Button(new Rect(x + l, y + top, w, 24), value);
             Label(91, "Runtime level editor | Disposable local solo only; back up saves.");
-            float actionWidth = inner / 3f;
+            float actionWidth = inner / 4f;
             if (Button(115, 15, actionWidth - 3, "Refresh"))
             { refresh = true; pan = confirming = false; pending = null; }
             if (Button(115, 15 + actionWidth, actionWidth - 3, "Place on map"))
             {
                 if (snapshot != null && selectedEnemy != null && !refresh && !pan)
                 { BeginMapTool(1); return; }
-                status = "Refresh and select an enemy first.";
+                status = "Refresh and select an " + (showProps ? "environmental prop" : "enemy") + " first.";
             }
             if (Button(115, 15 + 2 * actionWidth, actionWidth - 3, "Remove on map"))
             {
                 if (snapshot != null && !refresh && !pan) { BeginMapTool(2); return; }
                 status = "Refresh the current solo board first.";
+            }
+            if (Button(115, 15 + 3 * actionWidth, actionWidth - 3, showProps ? "Props" : "Enemies"))
+            {
+                showProps = !showProps;
+                selectedEnemy = null; selectedTile = null; pending = null; confirming = false;
+                ApplyFilter();
+                status = showProps ? props.Count + " destructible props available." : enemies.Count + " enemies available.";
             }
             if (snapshot == null)
             {
@@ -993,16 +1063,16 @@ internal sealed class LevelEditor
             if (GUI.Button(new Rect(rx + right - 34, y + footer - 25, 34, 24), ">")) enemyPage = Math.Min(pages - 1, enemyPage + 1);
             Label(footer - 2, selectedTile == null ? "Board " + sizeX + "x" + sizeY + " | origin (" + startX + "," + startY + ") | . free # blocked P piece" :
                 "(" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
-            Label(footer + 20, "Enemy: " + (selectedEnemy?.Name ?? "select registered 1x1 enemy from list"));
+            Label(footer + 20, (showProps ? "Prop: " : "Enemy: ") + (selectedEnemy?.Name ?? (showProps ? "select registered 1x1 destructible prop" : "select registered 1x1 enemy from list")));
             if (selectedTile?.Available == true && selectedEnemy != null && !refresh && !pan && pending == null)
             {
-                if (Button(footer + 42, 15, inner, confirming ? "Confirm enemy spawn (local solo)" : "Place selected enemy"))
+                if (Button(footer + 42, 15, inner, confirming ? (showProps ? "Confirm prop spawn (local solo)" : "Confirm enemy spawn (local solo)") : (showProps ? "Place selected prop" : "Place selected enemy")))
                 {
                     if (confirming) { pending = new SpawnCommand(snapshot, selectedTile, selectedEnemy); confirming = false; }
                     else confirming = true;
                 }
             }
-            else Label(footer + 42, "Select a free tile and eligible enemy.");
+            else Label(footer + 42, showProps ? "Select a free tile and eligible prop." : "Select a free tile and eligible enemy.");
             Label(height - 27, status);
         }
         catch (Exception ex)

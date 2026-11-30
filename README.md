@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.51-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.52-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,10 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.52 — Advanced Level Editor: environmental props
+
+First increment toward v0.7.0. Open F10 > Level Editor with Developer mode enabled and House Rules running in a disposable local solo campaign. Refresh, switch the Enemies/Props category button to Props, search and select a registered 1x1 destructible prop, then use Place on map and confirm a free tile (or the existing grid placement). The existing Remove on map tool can attempt removal using normal native damage; destruction, loot and scripts still apply, so this is not an undo tool. Native PieceQualities classifies candidates; unregistered assets, non-attackable scenery, creatures, NPCs, downable/player-controlled definitions and larger footprints are excluded. Native team classification, unowned spawn defaults, checked local request and current board validation are retained. No terrain edits, doors, scripted traps, treasure or campaign objectives are explicitly supported yet. The loaded registry determines available props; the exact list and gameplay behavior require Windows testing.
 
 ## v0.6.51 — Default hand size is 10
 

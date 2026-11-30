@@ -1,4 +1,10 @@
-# v0.6.51-alpha validation
+# v0.6.52-alpha validation
+
+## v0.6.52 environmental props
+
+Supplied v39 metadata inspected: Jade.GameDefinitions.PieceQualities has get_IsProp, get_IsNonNpcCreature, get_UsesHealth, isAttackableProp, isNPC, isCreature, isNonAttackableTeamlessProp and GetDefaultNonPlayerTeam; PieceDefinition has get_IsDownable, get_PlayerControllable, get_Hp and get_PieceSize. Added fail-closed registered 1x1 destructible prop classification, independent category and guarded native spawn using existing confirmed local request route. Prop scanning failures do not invalidate existing enemy results. New source contracts cover classification, category reset, dispatch and retained safety boundaries. Targeted source checks only; repository network access unavailable in local runner, no Windows compilation or gameplay verified. Test catalogue population, free-tile placement, invalid/occupied tile rejection, native prop removal, switching categories, enemy placement, and preservation of hero forms and starting decks. Check logs for prop count, skipped definitions and prop request submission. Use disposable solo saves; no automatic rollback of native game effects.
+
+
 
 ## v0.6.51 default hand capacity
 
