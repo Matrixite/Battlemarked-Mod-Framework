@@ -17,6 +17,8 @@ internal static class HeroForms
     private static ModuleContext ctx;
     private static int mainThread;
     private static MethodInfo transform;
+    private static Delegate managedTransformCallback;
+    private static Il2CppObjectBase nativeTransformCallback;
     private static Type commandType, requestType, helperType;
     private static readonly Dictionary<IntPtr, Il2CppObjectBase> handlers = new();
     private static readonly Dictionary<IntPtr, Il2CppObjectBase> helpers = new();
@@ -60,6 +62,50 @@ internal static class HeroForms
         if (type.IsInstanceOfType(obj)) return obj;
         var cast = LevelEditor.FindCast(type).Invoke(obj, null) as Il2CppObjectBase;
         return cast != null && cast.Pointer == obj.Pointer && type.IsInstanceOfType(cast) ? cast : null;
+    }
+
+    // SwapPieceHelper's native completion callback updates the reversible
+    // record and invokes transformedPieceAction unconditionally in that
+    // branch. A null argument aborts its SpawnPieces coroutine.
+    private static void OnTransformed<T>(T piece) { }
+    private static Il2CppObjectBase TransformCallback()
+    {
+        if (nativeTransformCallback != null && nativeTransformCallback.Pointer != IntPtr.Zero)
+            return nativeTransformCallback;
+        var piece = Model("Piece");
+        var target = transform.GetParameters()[8].ParameterType;
+        if (!target.IsGenericType || target.GetGenericTypeDefinition().FullName != "Il2CppSystem.Action`1" ||
+            target.GetGenericArguments().Length != 1 || target.GetGenericArguments()[0] != piece)
+            throw new InvalidOperationException("Native transformation completion action type unavailable.");
+        var managedType = typeof(Action<>).MakeGenericType(piece);
+        var method = typeof(HeroForms).GetMethod(nameof(OnTransformed), BindingFlags.NonPublic | BindingFlags.Static)
+            .MakeGenericMethod(piece);
+        var callback = Delegate.CreateDelegate(managedType, method);
+        object converted = null;
+        var implicitConversion = target.GetMethod("op_Implicit", BindingFlags.Public | BindingFlags.Static,
+            null, new[] { managedType }, null);
+        if (implicitConversion != null && implicitConversion.ReturnType == target)
+            converted = implicitConversion.Invoke(null, new object[] { callback });
+        else
+        {
+            var support = Load("Il2CppInterop.Runtime", "Il2CppInterop.Runtime.DelegateSupport");
+            MethodInfo convert = null;
+            foreach (var candidate in support.GetMethods(BindingFlags.Public | BindingFlags.Static))
+            {
+                if (candidate.Name != "ConvertDelegate" || !candidate.IsGenericMethodDefinition ||
+                    candidate.GetGenericArguments().Length != 1) continue;
+                var args = candidate.GetParameters();
+                if (args.Length != 1 || args[0].ParameterType != typeof(Delegate)) continue;
+                if (convert != null) throw new InvalidOperationException("Ambiguous native delegate converter.");
+                convert = candidate;
+            }
+            if (convert != null) converted = convert.MakeGenericMethod(target).Invoke(null, new object[] { callback });
+        }
+        if (converted is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero || !target.IsInstanceOfType(native))
+            throw new InvalidOperationException("Native transformation completion callback unavailable.");
+        managedTransformCallback = callback;
+        nativeTransformCallback = native;
+        return native;
     }
 
     internal static void Attach(ModuleContext context)
@@ -218,6 +264,41 @@ internal static class HeroForms
             throw new InvalidOperationException("Wait until a local hero's turn.");
     }
 
+    // The HUD board can lag or disagree with the simulation's occupancy.
+    // Find exactly the already captured authoritative local session and
+    // the same original piece before any automatic geometry decision.
+    internal static void ResolveAutomaticSource(LevelEditor.Context live, object viewPiece,
+        out Il2CppObjectBase state, out object board, out object piece)
+    {
+        state = null; board = piece = null;
+        if (!Active || live == null || !HouseRules.TryValidateLocalHero(live, viewPiece, out _))
+            throw new InvalidOperationException("Verified local automatic hero unavailable.");
+        var session = Session(live.State);
+        ulong owner = Owner(viewPiece);
+        foreach (var candidate in handlers.Values)
+        {
+            if (candidate == null || candidate.Pointer == IntPtr.Zero || !helpers.ContainsKey(candidate.Pointer) ||
+                string.IsNullOrWhiteSpace(session) || Session(candidate) != session ||
+                Call(Get(candidate, "hostPlayerId"), "get_Id") is not ulong host || host != owner ||
+                Call(candidate, "IsInMultiplayerContext") is not bool multiplayer || multiplayer ||
+                !HeroFormPersistence.MatchesStage(candidate, live.State)) continue;
+            if (state != null && state.Pointer != candidate.Pointer)
+                throw new InvalidOperationException("Ambiguous native automatic hero session.");
+            state = candidate;
+        }
+        if (state == null) throw new InvalidOperationException("Waiting for authoritative automatic hero session.");
+        board = Get(state, "board");
+        piece = Exact(Model("BoardHelpers"), "GetPiece", true, Model("Piece"), Model("Board"), Model("PieceId"))
+            .Invoke(null, new[] { board, Get(viewPiece, "pieceId") });
+        ValidatePiece(state, board, piece);
+        if (Owner(piece) != owner || Sheet(piece) != Sheet(viewPiece) ||
+            Key(Get(piece, "typeId")) != Key(Get(viewPiece, "typeId")))
+            throw new InvalidOperationException("Authoritative hero identity differs from the live board.");
+    }
+
+    internal static object PieceCenter(object piece) =>
+        Exact(Model("Piece"), "get_Center", false, Model("IntPoint2D")).Invoke(piece, null);
+
     // The native size helper understands square monsters and rotated
     // rectangular creatures. Do not infer footprint from the asset name.
     internal static object FormFootprint(UObject definition, float orientation)
@@ -242,7 +323,7 @@ internal static class HeroForms
         // TileRect(desiredPosition, orientedSize) from these exact values.
         var point = Model("IntPoint2D");
         var rect = Model("TileRect");
-        var center = Exact(Model("Piece"), "get_Center", false, point).Invoke(piece, null);
+        var center = PieceCenter(piece);
         var footprint = FormFootprint(definition, (float)Get(piece, "orientation"));
         var area = rect.GetConstructor(new[] { point, point })?.Invoke(new[] { center, footprint });
         if (area == null) throw new InvalidOperationException("Native form tile rectangle unavailable.");
@@ -276,7 +357,12 @@ internal static class HeroForms
             !HouseRules.TryValidateLocalHero(live, piece, out reason))
             throw new InvalidOperationException("Hero form rejected: " + reason);
         ValidatePiece(live.State, live.Board, piece);
-        ValidateFormFit(live.Board, piece, definition);
+        if (automatic)
+        {
+            ResolveAutomaticSource(live, piece, out _, out var nativeBoard, out var nativePiece);
+            ValidateFormFit(nativeBoard, nativePiece, definition);
+        }
+        else ValidateFormFit(live.Board, piece, definition);
         if (Call(live.Room, "get_HasRequestsInQueue") is not bool busy || busy)
             throw new InvalidOperationException("Local request queue busy.");
         var command = new Command { Context = live, Token = "bmf-hero-form-" + Guid.NewGuid().ToString("N"),
@@ -345,12 +431,13 @@ internal static class HeroForms
             // record by replacement ID. Verify that record before requesting a
             // switch rather than accidentally recording the intermediate form.
             var original = HeroFormPersistence.RequireOriginalHero(state, piece);
+            var completion = TransformCallback(); // Fail before arming or mutating if the delegate cannot be created.
             string deckStatus = HeroFormCards.Arm(live, state, helper, piece, original, registered, command.StartingKey);
             HeroFormPersistence.Arm(live, state, helper, piece, original, registered, command.Automatic);
             // Keep owner, Players team and real sheet. Native transformation
             // manages despawn, turn queue, form record, card/trait rules and events.
             __result = transform.Invoke(helper, new[] { piece, id, Get(piece, "ownerId"), Get(piece, "team"),
-                (object)true, Get(piece, "characterSheetId"), true, true, null }) as Il2CppSystem.Collections.IEnumerator;
+                (object)true, Get(piece, "characterSheetId"), true, true, completion }) as Il2CppSystem.Collections.IEnumerator;
             if (__result == null) throw new InvalidOperationException("Native transform coroutine unavailable.");
             Status = deckStatus;
             ctx.Log.LogInfo("BMF hero forms: native transformation coroutine returned for " + command.Definition.name);

@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.48-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.49-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,10 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.49 — Native movement geometry and automatic form restoration
+
+The v0.6.48 runtime log confirms the native carry-over and movement hooks attach. Enemy selection then fails because Piece.gridPos is a TileRect (min/max), not an IntPoint2D. All movement source and arrival checks now use the exact Piece.get_Center getter, and original 1x1 hero relocation is verified explicitly. The log also shows ArmoredWolf was remembered but the authoritative board refused the 2x2 footprint; automatic forms now select and validate against the actual simulation board and can relocate remembered as well as saved starting forms to a nearby reachable fitting tile. Both workers require the matching original local hero, a single move per character per board/run, verified idle native request scope, and observed arrival before transformation. No room means no unsafe transformation. The native reversible completion branch calls its transformedPieceAction even when the supplied argument was null; BMF now supplies a rooted non-mutating typed completion action. Added diagnostic messages for enabled state, matched saved forms, movement handler resolution and relocation progress. Existing Starting Decks logic is unchanged. Windows/native testing remains required.
 
 ## v0.6.48 — Restore Hero Forms carry-over and native movement bindings
 

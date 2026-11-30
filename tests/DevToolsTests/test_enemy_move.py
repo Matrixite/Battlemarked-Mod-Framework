@@ -23,7 +23,7 @@ class EnemyMoveTests(unittest.TestCase):
         mover = (SRC / "EnemyMover.cs").read_text()
         for token in ('ForceMovePiece', 'TeleportDirectly', 'DoNotCorrect', 'Item1', 'IProgressMarker',
                       'RequestHandlerInteract', 'RequestHandlerDebugCommand', 'ProcessRequest',
-                      'TryGetPieceAtPoint', 'CanSpawnPieceOnPosition', 'gridPos', 'EnemyOfPlayers',
+                      'TryGetPieceAtPoint', 'CanSpawnPieceOnPosition', 'HeroForms.PieceCenter', 'EnemyOfPlayers',
                       'CheckedRequest', 'get_HasRequestsInQueue', 'TryGetLevelEditorContext',
                       'command.Token', 'command.Expires', 'pending = null', 'DeveloperModeEnabled'):
             self.assertIn(token, mover)

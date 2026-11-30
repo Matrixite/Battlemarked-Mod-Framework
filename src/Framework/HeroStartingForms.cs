@@ -19,6 +19,8 @@ internal static class HeroStartingForms
     private static ConstructorInfo idCtor;
     private static readonly List<Choice> party = new();
     private static Relocation relocation;
+    private static long reportedEpoch = -1;
+    private static string lastWaiting;
     internal static string Status { get; private set; } = "Starting forms not available.";
     internal static bool Enabled => enabled?.Value == true;
     internal static bool Available => store != null;
@@ -77,7 +79,7 @@ internal static class HeroStartingForms
     {
         CancelRelocation();
         ctx = null; enabled = null; store = null; party.Clear();
-        run = new StartingFormRun(); nextTick = DateTime.MinValue;
+        run = new StartingFormRun(); nextTick = DateTime.MinValue; reportedEpoch = -1; lastWaiting = null;
         Status = "Starting forms not available.";
     }
 
@@ -169,6 +171,7 @@ internal static class HeroStartingForms
             if (!value) CancelRelocation();
             ctx.Config.Save();
             Status = value ? "Starting forms enabled for your next adventure." : "Starting forms off; saved choices kept.";
+            ctx.Log.LogInfo("BMF starting forms: " + Status);
         }
         catch (Exception ex) { Report(ex); }
     }
@@ -207,6 +210,7 @@ internal static class HeroStartingForms
                 throw new InvalidOperationException("Refresh the main-menu heroes and monsters, then select both.");
             store.Set(assignment);
             Status = "Saved " + assignment.FormName + " for " + assignment.HeroName + " on the next adventure.";
+            ctx.Log.LogInfo("BMF starting forms: " + Status);
         }
         catch (Exception ex) { Report(ex); }
     }
@@ -288,7 +292,7 @@ internal static class HeroStartingForms
         {
             var hero = heroes[i];
             if (hero.Choice.Key != relocation.Key || PieceId(hero.Piece) != relocation.PieceId) continue;
-            var position = Get(hero.Piece, "gridPos");
+            var position = HeroForms.PieceCenter(hero.Piece);
             if ((int)Get(position, "x") == relocation.DestX && (int)Get(position, "y") == relocation.DestY)
             {
                 Status = "Starting hero reached a suitable tile; checking its form.";
@@ -318,6 +322,15 @@ internal static class HeroStartingForms
             if (relocation != null && !RelocationCurrent(live)) CancelRelocation();
             var heroes = ReadParty(live);
             foreach (var hero in heroes) party.Add(hero.Choice);
+            if (reportedEpoch != run.Epoch)
+            {
+                reportedEpoch = run.Epoch;
+                lastWaiting = null;
+                int matched = 0;
+                foreach (var hero in heroes) if (hero.Choice.Assignment != null) matched++;
+                ctx.Log.LogInfo("BMF starting forms: first observed board; enabled=" + Enabled +
+                    ", saved=" + store.List().Count + ", owned heroes=" + heroes.Count + ", matched=" + matched + ".");
+            }
             if (!Enabled || !run.FirstBoard || HeroForms.Waiting || EnemyMover.Waiting ||
                 Call(live.Room, "get_HasRequestsInQueue") is not bool busy || busy) return;
             if (!ObserveRelocation(heroes)) return;
@@ -329,20 +342,21 @@ internal static class HeroStartingForms
                 if (Get(hero.Piece, "isTransformedPiece") is not bool transformed || transformed)
                 { run.MarkAttempt(choice.Key); continue; }
                 UObject definition = null;
-                object id = null;
+                object id = null, nativeBoard = null, nativePiece = null;
                 try
                 {
                     HeroForms.ValidatePiece(live.State, live.Board, hero.Piece);
                     definition = Resolve(live, assignment, out id);
-                    if (definition == null) { Status = "Waiting for registered " + assignment.FormName + "."; continue; }
-                    HeroForms.ValidateFormFit(live.Board, hero.Piece, definition);
+                    if (definition == null) { WaitingStatus("Waiting for registered " + assignment.FormName + "."); continue; }
+                    HeroForms.ResolveAutomaticSource(live, hero.Piece, out _, out nativeBoard, out nativePiece);
+                    HeroForms.ValidateFormFit(nativeBoard, nativePiece, definition);
                 }
                 catch (HeroFormSpaceException ex)
                 {
                     // Relocate only for a proven footprint failure, never
                     // to work around a dead hero, invalid registry or turn.
                     if (definition != null && run.CanRelocate(choice.Key) && EnemyMover.StartingReady &&
-                        StartingFormRelocation.TryFind(live.Board, hero.Piece, definition, out int x, out int y))
+                        StartingFormRelocation.TryFind(nativeBoard, nativePiece, definition, out int x, out int y))
                     {
                         var move = new Relocation { Context = live, Key = choice.Key, FormKey = assignment.FormKey,
                             Epoch = run.Epoch, PieceId = PieceId(hero.Piece), DestX = x, DestY = y,
@@ -354,11 +368,11 @@ internal static class HeroStartingForms
                         ctx.Log.LogInfo("BMF starting forms: " + Status);
                         return;
                     }
-                    Status = "Starting form waiting: " + ex.Message + " No nearby reachable space yet.";
+                    WaitingStatus("Starting form waiting: " + ex.Message + " No nearby reachable space yet, or movement unavailable.");
                     nextTick = DateTime.UtcNow.AddSeconds(1);
                     continue;
                 }
-                catch (Exception ex) { Status = "Starting form waiting: " + ex.GetBaseException().Message; continue; }
+                catch (Exception ex) { WaitingStatus("Starting form waiting: " + ex.GetBaseException().Message); continue; }
                 HeroForms.Queue(live, hero.Piece, definition, id, automatic: true, startingKey: choice.Key);
                 run.MarkAttempt(choice.Key);
                 Status = "Starting form requested: " + assignment.FormName + " for " + choice.Name + ".";
@@ -370,6 +384,16 @@ internal static class HeroStartingForms
         {
             Report(ex);
             nextTick = DateTime.UtcNow.AddSeconds(2);
+        }
+    }
+
+    private static void WaitingStatus(string message)
+    {
+        Status = message;
+        if (lastWaiting != message)
+        {
+            lastWaiting = message;
+            ctx.Log.LogInfo("BMF starting forms: " + message);
         }
     }
 

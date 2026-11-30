@@ -25,6 +25,7 @@ internal static class EnemyMover
         internal LevelEditor.Context Context;
         internal string Token, Session, TypeKey, Level, StartingKey, FormKey;
         internal long StartingEpoch;
+        internal bool CarryOver;
         internal UObject Definition;
         internal ulong Host;
         internal int Id, X, Y, DestX, DestY;
@@ -41,9 +42,11 @@ internal static class EnemyMover
     private static bool CaptureAllowed => ctx != null && Plugin.Instance?.VerifiedGame == true &&
         Environment.CurrentManagedThreadId == mainThread;
     private static bool Active => CaptureAllowed && Plugin.Instance?.DeveloperModeEnabled == true;
-    internal static bool StartingReady => CaptureAllowed && forceMove != null &&
-        Plugin.Instance?.HeroFormsEnabled == true && HeroStartingForms.Enabled;
-    private static bool Allowed(Command command) => command.StartingKey == null ? Active : StartingReady;
+    internal static bool CarryReady => CaptureAllowed && forceMove != null &&
+        Plugin.Instance?.HeroFormsEnabled == true;
+    internal static bool StartingReady => CarryReady && HeroStartingForms.Enabled;
+    private static bool Allowed(Command command) => command.StartingKey == null ? Active :
+        command.CarryOver ? CarryReady : StartingReady;
     private static MethodInfo Exact(Type type, string name, bool isStatic, Type result, params Type[] args)
     {
         var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic |
@@ -147,10 +150,11 @@ internal static class EnemyMover
     // manual enemy moves. Starting Forms owns its separate automatic request.
     internal static void Cancel()
     {
-        if (pending?.StartingKey != null && StartingReady) return;
+        if (pending?.StartingKey != null && Allowed(pending)) return;
         pending = null;
     }
-    internal static void CancelStarting() { if (pending?.StartingKey != null) pending = null; }
+    internal static void CancelStarting() { if (pending?.StartingKey != null && !pending.CarryOver) pending = null; }
+    internal static void CancelCarry() { if (pending?.CarryOver == true) pending = null; }
     internal static void Stop() { pending = null; ctx = null; forceMove = null; makeContext = null; coroutineMember = null; }
 
     private static int Id(object piece) => (int)Call(Get(piece, "pieceId"), "get_Id");
@@ -177,7 +181,7 @@ internal static class EnemyMover
             .Invoke(null, new[] { piece });
         if ((int)Get(size, "x") != 1 || (int)Get(size, "y") != 1)
             throw new InvalidOperationException("Move currently supports 1x1 enemies only.");
-        var pos = Get(piece, "gridPos");
+        var pos = HeroForms.PieceCenter(piece);
         if ((int)Get(pos, "x") != x || (int)Get(pos, "y") != y)
             throw new InvalidOperationException("Enemy moved; select it again.");
     }
@@ -236,21 +240,34 @@ internal static class EnemyMover
     }
 
     internal static string QueueStarting(LevelEditor.Context context, object piece, UObject definition,
-        string key, string formKey, int destX, int destY)
+        string key, string formKey, int destX, int destY) =>
+        QueueAutomatic(context, piece, definition, key, formKey, destX, destY, false);
+
+    internal static string QueueCarry(LevelEditor.Context context, object piece, UObject definition,
+        string key, string formKey, int destX, int destY) =>
+        QueueAutomatic(context, piece, definition, key, formKey, destX, destY, true);
+
+    private static string QueueAutomatic(LevelEditor.Context context, object piece, UObject definition,
+        string key, string formKey, int destX, int destY, bool carryOver)
     {
-        if (!StartingReady || Waiting) throw new InvalidOperationException("Starting hero movement not ready.");
+        if (!(carryOver ? CarryReady : StartingReady) || Waiting) throw new InvalidOperationException("Automatic hero movement not ready.");
         if (!HouseRules.TryGetHeroFormsContext(out var live, out var reason) || !context.SameSession(live))
             throw new InvalidOperationException("Starting move rejected: " + reason);
-        var pos = Get(piece, "gridPos");
+        HeroForms.ResolveAutomaticSource(live, piece, out var nativeState, out var nativeBoard, out var nativePiece);
+        var pos = HeroForms.PieceCenter(nativePiece);
+        var viewPos = HeroForms.PieceCenter(piece);
+        if ((int)Get(pos, "x") != (int)Get(viewPos, "x") || (int)Get(pos, "y") != (int)Get(viewPos, "y"))
+            throw new InvalidOperationException("Waiting for the live hero position to match the simulation.");
         var command = new Command { Context = live, Token = "bmf-starting-move-" + Guid.NewGuid().ToString("N"),
             Session = Session(live.State), Host = (ulong)Call(Get(live.State, "hostPlayerId"), "get_Id"), Level = Level(live.Board),
             Id = Id(piece), TypeKey = TypeKey(piece), X = (int)Get(pos, "x"), Y = (int)Get(pos, "y"),
             DestX = destX, DestY = destY, Expires = DateTime.UtcNow.AddSeconds(15),
-            StartingKey = key, FormKey = formKey, StartingEpoch = HeroStartingForms.Epoch, Definition = definition };
-        ValidateStartingSource(live, live.State, live.Board, piece, command);
-        if (!SameNative(PieceAt(live.Board, Point(command.X, command.Y)), piece))
-            throw new InvalidOperationException("Starting hero changed before relocation.");
-        ValidateStartingDestination(live.Board, piece, command);
+            StartingKey = key, FormKey = formKey, StartingEpoch = HeroStartingForms.Epoch, Definition = definition, CarryOver = carryOver };
+        ValidateStartingSource(live, nativeState, nativeBoard, nativePiece, command);
+        if (!SameNative(PieceAt(live.Board, Point(command.X, command.Y)), piece) ||
+            !SameNative(PieceAt(nativeBoard, Point(command.X, command.Y)), nativePiece))
+            throw new InvalidOperationException("Automatic hero changed before relocation.");
+        ValidateStartingDestination(nativeBoard, nativePiece, command);
         return Submit(live, command);
     }
 
@@ -260,14 +277,18 @@ internal static class EnemyMover
 
     private static void ValidateStartingSource(LevelEditor.Context live, object state, object board, object piece, Command command)
     {
-        if (!StartingReady || !HeroStartingForms.AuthorizesRelocation(command.StartingKey, command.FormKey, command.StartingEpoch, state, piece) ||
-            !HouseRules.TryValidateLocalHero(live, piece, out _) || Id(piece) != command.Id || TypeKey(piece) != command.TypeKey)
+        if (!Allowed(command) || (command.CarryOver ?
+                !HeroFormPersistence.AuthorizesRelocation(command.StartingKey, command.FormKey, state, piece) ||
+                    HeroStartingForms.PreferStartingForm(live, piece) :
+                !HeroStartingForms.AuthorizesRelocation(command.StartingKey, command.FormKey, command.StartingEpoch, state, piece)) ||
+            !HouseRules.TryValidateLocalHero(live, piece, out _) || Id(piece) != command.Id || TypeKey(piece) != command.TypeKey ||
+            Get(piece, "isTransformedPiece") is not bool transformed || transformed)
             throw new InvalidOperationException("Starting hero or assigned form changed.");
         HeroForms.ValidatePiece(state, board, piece);
         if (command.Definition == null || HeroFormPersistence.Key(Call(command.Definition, "get_PieceTypeId")) != command.FormKey ||
             !LevelEditor.ValidateRegisteredStartingForm(live, command.Definition))
             throw new InvalidOperationException("Starting monster definition changed.");
-        var pos = Get(piece, "gridPos");
+        var pos = HeroForms.PieceCenter(piece);
         if ((int)Get(pos, "x") != command.X || (int)Get(pos, "y") != command.Y)
             throw new InvalidOperationException("Starting hero moved before relocation.");
     }
@@ -331,10 +352,18 @@ internal static class EnemyMover
                 if (debug != null && interact != null) break;
                 runner = Get(runner, "runnerForRequestIDontKnowOf") as Il2CppObjectBase;
             }
-            if (debug == null || interact == null) return;
+            if (debug == null || interact == null)
+            {
+                ctx.Log.LogWarning("BMF enemy movement: matching native debug/interact handlers unavailable.");
+                return;
+            }
             var state = Cast(Get(interact, "gameState"), Model("GameState"));
             var helper = Cast(Get(interact, "teleportPieceHelper"), Logic("TeleportPieceHelper"));
-            if (state == null || helper == null || !MatchState(state, command) || !SameNative(Get(helper, "gameState"), state)) return;
+            if (state == null || helper == null || !MatchState(state, command) || !SameNative(Get(helper, "gameState"), state))
+            {
+                ctx.Log.LogWarning("BMF enemy movement: native room state or teleport helper did not match.");
+                return;
+            }
             command.Handler = debug; command.State = state; command.Helper = helper;
         }
         catch (Exception ex) { ctx?.Log.LogWarning("BMF enemy movement runner capture: " + ex.GetBaseException().Message); }

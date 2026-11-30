@@ -65,12 +65,13 @@ internal sealed class StartingFormRelocation : IStartingFormTerrain
     }
     internal static bool TryFind(object board, object piece, UObject definition, out int destX, out int destY)
     {
-        var position = Get(piece, "gridPos");
-        int x = (int)Get(position, "x"), y = (int)Get(position, "y");
+        var center = HeroForms.PieceCenter(piece);
+        int x = (int)Get(center, "x"), y = (int)Get(center, "y");
         destX = x; destY = y;
-        var center = Call(piece, "get_Center");
-        if ((int)Get(center, "x") != x || (int)Get(center, "y") != y)
-            throw new InvalidOperationException("Starting hero center differs from its grid position.");
+        var size = Exact(Model("PieceSizeHelper"), "GetPieceTileSize", Model("IntPoint2D"), Model("Piece"))
+            .Invoke(null, new[] { piece });
+        if ((int)Get(size, "x") != 1 || (int)Get(size, "y") != 1)
+            throw new InvalidOperationException("Automatic relocation requires an original 1x1 hero.");
         return StartingFormPlacement.TryFind(new StartingFormRelocation(board, piece, definition), x, y, out destX, out destY);
     }
 }

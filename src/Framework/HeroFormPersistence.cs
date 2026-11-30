@@ -42,6 +42,10 @@ internal static class HeroFormPersistence
         internal int SourceId, OriginalId, ReplacementId;
         internal Stage Stage, AttemptStage;
         internal long SourceLoadSequence;
+        internal string MoveToken, MoveSession;
+        internal Stage MoveStage;
+        internal int MoveX, MoveY;
+        internal DateTime MoveExpires;
         internal IntPtr ViewBoard;
         internal DateTime Expires;
         internal bool BlockedReported, Automatic, SheetVerified, VerifiedLive;
@@ -188,6 +192,7 @@ internal static class HeroFormPersistence
 
     internal static void Clear()
     {
+        EnemyMover.CancelCarry();
         armed = null; active.Clear(); carry.Clear(); seenTransitions.Clear();
         destination = null; loadSequence = 0; nextTick = DateTime.MinValue;
         if (ctx != null) Status = "Forms remembered across local adventures; large forms need space.";
@@ -530,7 +535,8 @@ internal static class HeroFormPersistence
         if (loadSequence > form.SourceLoadSequence && destination != null &&
             !string.IsNullOrWhiteSpace(destination.Step) && stage.SameEvent(destination)) return true;
         return form.ViewBoard != IntPtr.Zero && live.Board.Pointer != form.ViewBoard &&
-            !string.IsNullOrWhiteSpace(stage.Run) && !string.IsNullOrWhiteSpace(form.Stage.Run) && stage.Run != form.Stage.Run;
+            !string.IsNullOrWhiteSpace(stage.Run) && !string.IsNullOrWhiteSpace(form.Stage.Run) &&
+            (stage.Run != form.Stage.Run || stage.Index != form.Stage.Index || stage.Step != form.Stage.Step);
     }
 
     private static bool AlreadyAttempted(Form form, LevelEditor.Context live, Stage stage) =>
@@ -589,6 +595,27 @@ internal static class HeroFormPersistence
         return target;
     }
 
+    // A carry-over relocation is authorized only by the exact remembered
+    // form, destination stage and still-matching original local hero.
+    internal static bool AuthorizesRelocation(string token, string formKey, object state, object piece)
+    {
+        if (!Active || string.IsNullOrWhiteSpace(token)) return false;
+        var stage = ReadStage(state);
+        foreach (var form in carry)
+        {
+            if (form.MoveToken != token || form.FormKey != formKey ||
+                form.MoveSession != Get(state, "sessionId") as string || form.MoveStage == null ||
+                !form.MoveStage.SameLevel(stage) || DateTime.UtcNow >= form.MoveExpires ||
+                !MatchesCharacter(form, state, piece)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool MoveAttempted(Form form, LevelEditor.Context live, Stage stage) =>
+        form.MoveSession == Get(live.State, "sessionId") as string && form.MoveStage != null &&
+        form.MoveStage.SameLevel(stage);
+
     // Runs even when F10 is closed. A fresh verified local board and matching
     // character are required; exact session/scene checks still apply to each
     // newly created native request.
@@ -626,9 +653,48 @@ internal static class HeroFormPersistence
                 if (registered == null || Key(Call(registered, "get_PieceTypeId")) != form.FormKey ||
                     Call(registered, "get_PlayerControllable") is not bool normalHero || normalHero)
                 { continue; } // A location may not register this creature yet.
-                try { HeroForms.ValidateFormFit(live.Board, piece, registered); }
-                catch (Exception ex)
+                // Use the exact native board that will execute the request,
+                // not a potentially stale presentation snapshot.
+                HeroForms.ResolveAutomaticSource(live, piece, out _, out var nativeBoard, out var nativePiece);
+                if (MoveAttempted(form, live, stage) && form.MoveToken != null)
                 {
+                    var center = HeroForms.PieceCenter(nativePiece);
+                    var displayed = HeroForms.PieceCenter(piece);
+                    if ((int)Get(center, "x") == form.MoveX && (int)Get(center, "y") == form.MoveY &&
+                        (int)Get(displayed, "x") == form.MoveX && (int)Get(displayed, "y") == form.MoveY)
+                    {
+                        form.MoveToken = null;
+                        ctx.Log.LogInfo("BMF hero form carry-over: hero reached relocation destination.");
+                    }
+                    else if (DateTime.UtcNow < form.MoveExpires) continue;
+                    else
+                    {
+                        form.MoveToken = null;
+                        ctx.Log.LogWarning("BMF hero form carry-over: relocation arrival not confirmed; waiting for space.");
+                    }
+                }
+                try { HeroForms.ValidateFormFit(nativeBoard, nativePiece, registered); }
+                catch (HeroFormSpaceException ex)
+                {
+                    if (!MoveAttempted(form, live, stage) && EnemyMover.CarryReady &&
+                        StartingFormRelocation.TryFind(nativeBoard, nativePiece, registered, out int x, out int y))
+                    {
+                        form.MoveToken = Guid.NewGuid().ToString("N");
+                        form.MoveSession = Get(live.State, "sessionId") as string;
+                        form.MoveStage = stage;
+                        form.MoveX = x; form.MoveY = y;
+                        form.MoveExpires = DateTime.UtcNow.AddSeconds(25);
+                        try { EnemyMover.QueueCarry(live, piece, registered, form.MoveToken, form.FormKey, x, y); }
+                        catch
+                        {
+                            // Do not retry a submitted native action on the same board.
+                            form.MoveToken = null;
+                            throw;
+                        }
+                        Status = "Moving hero to fit remembered " + form.FormName + ".";
+                        ctx.Log.LogInfo("BMF hero form carry-over: " + Status);
+                        return;
+                    }
                     if (!form.BlockedReported)
                     {
                         form.BlockedReported = true;

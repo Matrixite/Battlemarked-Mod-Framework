@@ -1,4 +1,11 @@
-# v0.6.48-alpha validation
+# v0.6.49-alpha validation
+
+## v0.6.49 gameplay boundary corrections
+
+The supplied v0.6.48 log confirms that both former assembly-binding failures are resolved, Starting Decks still applies six cards before the first turn, an ArmoredWolf transformation is recorded, and carry-over subsequently queues the correct character but the authoritative handler refuses its 2x2 footprint. Enemy move selection repeatedly fails with "Missing native member: Jade.GameModel.TileRect.x". Metadata v39 confirms Piece.gridPos uses TileRect, whose fields are min and max, while Piece.get_Center returns IntPoint2D (token 0x0600040F). Replaced gridPos.x/y reads in EnemyMover, StartingFormRelocation and HeroStartingForms with the exact center getter. Native disassembly of SwapPieceHelper's completion lambda (0x180810b30) shows a reversible record at +0x10 followed by an unconditional non-null check and indirect invocation of transformedPieceAction at +0x18; the old call passes null. The new checked typed delegate is rooted and performs no additional mutation. Both automatic workers now preflight exact matching simulation state/piece/board, retain native final checks and can request a bounded, validated move for blocked original 1x1 heroes; carry-over retains a separate per-stage move authorization and arrival checks. The log alone does not establish whether Starting Forms was enabled or saved; new diagnostics expose this. The working StartingDecks.cs is untouched. New targeted source checks are included; actual Windows compilation and full gameplay acceptance remain pending.
+
+Test v0.6.49 on disposable local solo campaigns: manual 1x1 enemy map move; normal reversible transformation (no native callback exception); large saved Starting Form on obstructed spawn; remembered large form on next board/adventure; no space and invalid/occupied/walled destination; independent heroes and default precedence. Confirm before/after piece center, matching exact native state, accepted movement, observed arrival and correct form/card display. Ensure movement cannot target multiplayer or other unverified boards, and check saved starting deck remains working. Collect the new log, especially BMF enemy move, BMF starting forms and BMF hero form carry-over messages.
+
 
 ## v0.6.48 native assembly binding corrections
 
