@@ -1,4 +1,12 @@
-# v0.6.46-alpha validation
+# v0.6.47-alpha validation
+
+## v0.6.47 normal hero-spawn integration
+
+User log `LogOutput(20261130-202326).log` from v0.6.46 proves the six-card saved deck and fresh local GameState were captured, but `first playable board reached; applied=0, remaining saved choices=1` occurred with no `recorded hero spawn` diagnostic. Native IL2CPP source metadata and GameAssembly disassembly verify that `SpawnHeroPieceForPlayers.Process` invokes `TrySpawnCharacterSheets(Player)` (0x06001439), whose `Result.Enumerator` is the native `PieceSpawner.SpawnPieces` iterator (nested `<SpawnPieces>d__28`, `MoveNext` token 0x060011DD), which invokes `SpawnPieceInternal`. The older recorded spawner targets another game path, not normal first heroes.
+
+The correction hooks the exact returned iterator and scopes it by native pointer only for the captured fresh one-player local host session, instead of widening a global spawn patch. `PlayingLevel` is now eligible until the first turn actually starts, with native turn-queue and first-stage/board guards; subsequent sessions, later levels and form changes cannot reapply the saved deck. Reuse existing deck preferences; they need not be rebuilt. New native routing source tests fail on v0.6.46 and pass on v0.6.47. Python suites pass locally; the .NET SDK and Windows game runtime are not available. **In-game success has not yet been observed.**
+
+Acceptance: queue v0.6.47 in the Mod Manager, fully restart the game, verify the v0.6.47 title, then start a **new disposable local solo adventure** with the existing saved six-card deck, within Hand Size capacity. In BepInEx, expect `native fresh character-sheet coroutine`, `new local campaign captured`, `Native fresh campaign state captured`, `fresh character spawn: native character-sheet SpawnPieces iterator captured`, `fresh character spawn: verified native iterator running on initial board`, and `Starting deck ready`. Confirm starting hands before making a move. If the hand is still normal, provide the new log to identify the precise failed guard. Test two distinct heroes, Starting Forms, resume/level transition, and no multiplayer deck writes.
 
 ## v0.6.46 fresh campaign native state binding
 

@@ -7,8 +7,8 @@ using UObject = UnityEngine.Object;
 
 namespace Battlemarked.ModFramework;
 
-// The native fresh-hero record path creates a Piece before recording its
-// inventory. Only replace that new piece's hand, never an existing board piece,
+// The native fresh character-sheet and recorded hero paths create a Piece
+// before publishing its inventory. Only replace that new piece's hand, never an existing board piece,
 // resume, transform record, or global card definition.
 internal static class StartingDecks
 {
@@ -16,11 +16,16 @@ internal static class StartingDecks
     private static ModuleContext ctx;
     private static StartingDeckStore store;
     private static int mainThread;
-    private static Type appType, stateType, roomType, registryType, cardType, cardIdType, cardStateType, inventoryType, handType, pieceType;
+    private static Type spawnIteratorType, appType, stateType, roomType, registryType, cardType, cardIdType, cardStateType, inventoryType, handType, pieceType;
     private static ConstructorInfo inventoryCtor, cardIdCtor;
     private static MethodInfo inventorySetter, addToHand, addExisting, nextCardId, lookup;
     private static MethodInfo loadedAssetsGetter, startupCardRegistryGetter;
-    private static Il2CppObjectBase freshApp, freshRoom, freshState, recordingSpawner;
+    private static Il2CppObjectBase freshApp, freshRoom, freshState, recordingSpawner, firstBoard;
+    private sealed class SpawnTicket
+    {
+        internal Il2CppObjectBase Iterator, Spawner;
+    }
+    private static readonly Dictionary<IntPtr, SpawnTicket> spawnTickets = new();
     private static bool initialClosed;
     private static string freshSession, firstStage;
     private static readonly Dictionary<string, StartingDeckAssignment> choices = new(StringComparer.Ordinal);
@@ -129,6 +134,31 @@ internal static class StartingDecks
             // that can be detoured by the IL2CPP Harmony backend.
             var setup = Exact(app, "SetupDependendencies", typeof(void), stateType);
             var spawn = Exact(spawner, "SpawnPieceInternal", pieceType, spawnData, typeof(int));
+            // Normal heroes do not use SpawnRecordedPlayerPieces: the native
+            // character-sheet processor returns a Result containing the actual
+            // SpawnPieces iterator. Bind that precise coroutine, not all board
+            // spawn work or an unrelated recorded-/respawn path.
+            var processor = Logic("SpawnHeroPieceForPlayers");
+            var resultType = Logic("IStateProcessor").GetNestedType("Result", BindingFlags.Public | BindingFlags.NonPublic);
+            if (resultType == null || !typeof(Il2CppObjectBase).IsAssignableFrom(resultType))
+                throw new InvalidOperationException("Native character spawn result unavailable.");
+            var freshSpawn = Exact(processor, "TrySpawnCharacterSheets", resultType, Model("Player"));
+            Exact(resultType, "get_IsStateChanged", typeof(bool));
+            Exact(resultType, "get_Enumerator", typeof(Il2CppSystem.Collections.IEnumerator));
+            Type machine = null;
+            foreach (var nested in spawner.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (!nested.Name.Contains("SpawnPieces", StringComparison.Ordinal) ||
+                    !nested.Name.EndsWith("d__28", StringComparison.Ordinal)) continue;
+                if (machine != null) throw new InvalidOperationException("Ambiguous native SpawnPieces coroutine.");
+                machine = nested;
+            }
+            if (machine == null || !typeof(Il2CppObjectBase).IsAssignableFrom(machine))
+                throw new InvalidOperationException("Native SpawnPieces coroutine unavailable.");
+            spawnIteratorType = machine;
+            var move = Exact(machine, "MoveNext", typeof(bool));
+            var turnStart = Exact(Logic("AutoStartTurnQueueWhenPlayerPieceExists"), "StartGame", typeof(Il2CppSystem.Collections.IEnumerator));
+            Exact(Model("TurnQueue"), "get_TurnsHaveStarted", typeof(bool));
             store = new StartingDeckStore(Path.Combine(context.DataDirectory, "starting-decks.json"));
             // Fail closed until every required hook has been installed.
             context.Patches.Patch(resume, prefix: Hook(nameof(ClearCampaign)));
@@ -136,6 +166,10 @@ internal static class StartingDecks
             context.Patches.Patch(start, postfix: Hook(nameof(CaptureNewCampaign)));
             context.Patches.Patch(setup, prefix: Hook(nameof(CaptureSetupState)));
             context.Patches.Patch(recorded, prefix: Hook(nameof(BeginRecordedSpawn)), finalizer: Hook(nameof(EndRecordedSpawn)));
+            context.Patches.Patch(freshSpawn, postfix: Hook(nameof(CaptureCharacterSpawn)));
+            context.Patches.Patch(move, prefix: Hook(nameof(BeginCharacterSpawn)),
+                postfix: Hook(nameof(CompleteCharacterSpawn)), finalizer: Hook(nameof(EndCharacterSpawn)));
+            context.Patches.Patch(turnStart, prefix: Hook(nameof(BeforeNativeFirstTurn)));
             context.Patches.Patch(spawn, postfix: Hook(nameof(ApplySpawnDeck)));
             ctx = context;
             // The startup loading state owns the completed Assets record used
@@ -157,7 +191,7 @@ internal static class StartingDecks
             }
             catch (Exception ex) { context.Log.LogWarning("BMF Starting Decks startup catalog: " + ex.GetBaseException().Message); }
             Status = "Choose a saved hero and build a deck for the next new adventure.";
-            context.Log.LogInfo("BMF Starting Decks: native fresh hero record and SetupDependendencies hooks attached; GameMode from " +
+            context.Log.LogInfo("BMF Starting Decks: native fresh character-sheet coroutine, recorded hero, first-turn and SetupDependendencies hooks attached; GameMode from " +
                 start.GetParameters()[0].ParameterType.Assembly.GetName().Name + ".");
         }
         catch (Exception ex)
@@ -179,11 +213,12 @@ internal static class StartingDecks
     }
     private static void ClearCampaign()
     {
-        freshApp = freshRoom = freshState = recordingSpawner = null;
+        freshApp = freshRoom = freshState = recordingSpawner = firstBoard = null;
+        spawnTickets.Clear();
         initialClosed = false; freshSession = firstStage = null;
         choices.Clear(); applied.Clear(); scopeDiagnostics.Clear();
     }
-    internal static void Disable() { refreshPending = false; choices.Clear(); applied.Clear(); recordingSpawner = null; initialClosed = true; }
+    internal static void Disable() { refreshPending = false; ClearCampaign(); initialClosed = true; }
 
     private static void CaptureNewCampaign(object __instance, int __1)
     {
@@ -315,15 +350,56 @@ internal static class StartingDecks
     private static string Stage(object state)
     {
         var selection = Get(state, "scenarioSelection");
-        if (selection == null || Get(selection, "currentScenarioStepIndex") is not int index || index != 0 ||
+        if (selection == null || Get(selection, "currentScenarioStepIndex") is not int index || index < 0 ||
             Get(selection, "currentScenarioRunId") is not string run || string.IsNullOrWhiteSpace(run)) return null;
         string campaign = HeroFormPersistence.StageKey(Get(selection, "campaignId"));
         string scenario = HeroFormPersistence.StageKey(Get(selection, "scenarioId"));
         string step = HeroFormPersistence.StageKey(Get(selection, "stepId"));
-        return string.IsNullOrWhiteSpace(scenario) || string.IsNullOrWhiteSpace(step) ? null : campaign + "\n" + scenario + "\n" + run + "\n" + step;
+        return string.IsNullOrWhiteSpace(scenario) || string.IsNullOrWhiteSpace(step) ? null : campaign + "\n" + scenario + "\n" + run + "\n" + index + "\n" + step;
     }
-    // Remember only the first playable board; later levels, runs and
-    // resumptions cannot reapply the custom deck or its Starting Form override.
+    private static void CloseInitialWindow(string reason)
+    {
+        if (initialClosed) return;
+        initialClosed = true;
+        spawnTickets.Clear();
+        ScopeDiagnostic(reason + "; applied=" + applied.Count + ", remaining saved choices=" + choices.Count + ".");
+    }
+    // PlayingLevel is entered before the character-sheet coroutine spawns
+    // the party. Freeze the first stage there, but not the deck window.
+    // Bind the actual board only at a verified live spawn/first-turn boundary.
+    private static bool ObserveFirstBoard(object state, bool bindBoard)
+    {
+        if (!MatchLocalState(state) || Get(state, "state")?.ToString() != "PlayingLevel") return false;
+        var stage = Stage(state);
+        if (stage == null) return false;
+        if (firstStage == null)
+        {
+            firstStage = stage;
+            ScopeDiagnostic("first playable board reached; waiting for fresh hero creation.");
+        }
+        if (firstStage != stage)
+        {
+            CloseInitialWindow("playable stage changed");
+            return false;
+        }
+        var board = Get(state, "board") as Il2CppObjectBase;
+        if (board == null || board.Pointer == IntPtr.Zero) return false;
+        var queue = Get(board, "turnQueue") as Il2CppObjectBase;
+        if (queue == null || queue.Pointer == IntPtr.Zero ||
+            Call(queue, "get_TurnsHaveStarted") is not bool started) return false;
+        if (firstBoard != null && !SameNative(firstBoard, board))
+        {
+            CloseInitialWindow("playable board changed");
+            return false;
+        }
+        if ((bindBoard || started) && firstBoard == null) firstBoard = board;
+        if (started)
+        {
+            CloseInitialWindow("first playable turn reached");
+            return false;
+        }
+        return !initialClosed;
+    }
     internal static void Tick()
     {
         if (!Bound) return;
@@ -333,31 +409,44 @@ internal static class StartingDecks
             refreshPending = false;
             Refresh();
         }
-        if (freshState == null) return;
+        if (freshState == null || initialClosed) return;
         try
         {
-            if (Get(freshState, "state")?.ToString() != "PlayingLevel") return;
-            if (!initialClosed)
-            {
-                ScopeDiagnostic("first playable board reached; applied=" + applied.Count + ", remaining saved choices=" + choices.Count + ".");
-                initialClosed = true;
-            }
-            if (firstStage == null && MatchLocalState(freshState)) firstStage = Stage(freshState);
+            if (Get(freshState, "state")?.ToString() == "PlayingLevel")
+                ObserveFirstBoard(freshState, false);
+            else if (firstStage != null) CloseInitialWindow("left first playable stage");
         }
         catch (Exception ex) { ClearCampaign(); Report("Starting Decks scope lost: " + ex.GetBaseException().Message, true); }
     }
     private static bool FirstBoard(object state)
     {
         if (!MatchLocalState(state) || Get(state, "state")?.ToString() != "PlayingLevel") return false;
-        initialClosed = true;
         var stage = Stage(state);
-        return stage != null && firstStage != null && firstStage == stage;
+        return stage != null && firstStage != null && firstStage == stage && SameNative(firstBoard, Get(state, "board"));
     }
     private static bool BeforeFirstBoard(object state)
     {
         if (initialClosed || !MatchLocalState(state)) return false;
         string phase = Get(state, "state")?.ToString();
+        if (phase == "PlayingLevel") return ObserveFirstBoard(state, true);
+        if (firstStage != null)
+        {
+            CloseInitialWindow("left first playable stage");
+            return false;
+        }
         return phase == "InitialState" || phase == "HeroSelect" || phase == "CampaignSelection" || phase == "SelectingScenario" || phase == "CardShop";
+    }
+    private static void BeforeNativeFirstTurn(object __instance)
+    {
+        if (!Enabled || initialClosed || freshState == null) return;
+        try
+        {
+            var state = Get(__instance, "gameState");
+            if (!MatchLocalState(state) || Get(state, "state")?.ToString() != "PlayingLevel") return;
+            ObserveFirstBoard(state, true);
+            CloseInitialWindow("native first-turn start");
+        }
+        catch (Exception ex) { CloseInitialWindow("native first-turn scope lost"); Report(ex.GetBaseException().Message, true); }
     }
     private static void BeginRecordedSpawn(object __instance, out Il2CppObjectBase __state)
     {
@@ -385,6 +474,75 @@ internal static class StartingDecks
     private static Exception EndRecordedSpawn(Exception __exception, Il2CppObjectBase __state)
     {
         recordingSpawner = __state;
+        return __exception;
+    }
+    private static void CaptureCharacterSpawn(object __instance, object __0, object __result)
+    {
+        if (!Enabled || choices.Count == 0 || initialClosed) return;
+        try
+        {
+            var state = Get(__instance, "gameState");
+            if (!TryMatchLocalState(state, out var reason))
+            {
+                ScopeDiagnostic("fresh character spawn: skipped (" + reason + ").");
+                return;
+            }
+            if (!BeforeFirstBoard(state) ||
+                Call(Get(__0, "playerId"), "get_Id") is not ulong player ||
+                Call(Get(state, "hostPlayerId"), "get_Id") is not ulong host || player != host)
+            {
+                ScopeDiagnostic("fresh character spawn: skipped (unverified first-stage scope or owner).");
+                return;
+            }
+            if (Call(__result, "get_IsStateChanged") is not bool changed || !changed) return;
+            var iterator = Cast(Call(__result, "get_Enumerator"), spawnIteratorType);
+            var spawner = Get(__instance, "pieceSpawner") as Il2CppObjectBase;
+            if (iterator == null || spawner == null || spawner.Pointer == IntPtr.Zero ||
+                !SameNative(Get(spawner, "gameState"), state))
+            {
+                ScopeDiagnostic("fresh character spawn: returned iterator or spawner could not be verified.");
+                return;
+            }
+            if (spawnTickets.Count >= 16 && !spawnTickets.ContainsKey(iterator.Pointer))
+            {
+                CloseInitialWindow("fresh character spawn ticket bound exceeded");
+                return;
+            }
+            spawnTickets[iterator.Pointer] = new SpawnTicket { Iterator = iterator, Spawner = spawner };
+            ScopeDiagnostic("fresh character spawn: native character-sheet SpawnPieces iterator captured.");
+        }
+        catch (Exception ex) { Report("Fresh character spawn capture: " + ex.GetBaseException().Message, true); }
+    }
+
+    private static void BeginCharacterSpawn(object __instance, out Il2CppObjectBase __state)
+    {
+        __state = recordingSpawner;
+        recordingSpawner = null;
+        if (!Enabled || initialClosed || choices.Count == 0 ||
+            __instance is not Il2CppObjectBase iterator || !spawnTickets.TryGetValue(iterator.Pointer, out var ticket)) return;
+        try
+        {
+            if (!SameNative(ticket.Iterator, __instance)) return;
+            var state = Get(ticket.Spawner, "gameState");
+            if (!BeforeFirstBoard(state))
+            {
+                spawnTickets.Remove(iterator.Pointer);
+                ScopeDiagnostic("fresh character spawn: initial board scope no longer valid.");
+                return;
+            }
+            recordingSpawner = ticket.Spawner;
+            ScopeDiagnostic("fresh character spawn: verified native iterator running on initial board.");
+        }
+        catch (Exception ex) { Report("Fresh character spawn scope: " + ex.GetBaseException().Message, true); }
+    }
+    private static void CompleteCharacterSpawn(object __instance, bool __result)
+    {
+        if (!__result && __instance is Il2CppObjectBase iterator) spawnTickets.Remove(iterator.Pointer);
+    }
+    private static Exception EndCharacterSpawn(object __instance, Exception __exception, Il2CppObjectBase __state)
+    {
+        recordingSpawner = __state;
+        if (__exception != null && __instance is Il2CppObjectBase iterator) spawnTickets.Remove(iterator.Pointer);
         return __exception;
     }
     private static StartingDeckCard ReadCard(object value)
@@ -435,7 +593,7 @@ internal static class StartingDecks
                 Get(__result, "isCreatureNonNpc") is not bool creature || !creature ||
                 Get(__result, "isPOI") is not bool poi || poi)
             {
-                ScopeDiagnostic("recorded hero spawn: not a verified original player hero.");
+                ScopeDiagnostic("hero spawn: not a verified original player hero.");
                 return;
             }
             if (Call(Get(__0, "owner"), "get_Id") is not ulong spawnOwner ||
@@ -443,22 +601,22 @@ internal static class StartingDecks
                 Call(Get(__0, "characterSheetId"), "get_Id") as string != Call(Get(__result, "characterSheetId"), "get_Id") as string ||
                 HeroFormPersistence.Key(Get(__0, "pieceTypeId")) != HeroFormPersistence.Key(Get(__result, "typeId")))
             {
-                ScopeDiagnostic("recorded hero spawn: native owner, sheet or type does not match spawn data.");
+                ScopeDiagnostic("hero spawn: native owner, sheet or type does not match spawn data.");
                 return;
             }
             string key = CharacterKey(state, __result);
             if (key == null)
             {
-                ScopeDiagnostic("recorded hero spawn: saved character identity unavailable.");
+                ScopeDiagnostic("hero spawn: saved character identity unavailable.");
                 return;
             }
             if (applied.ContainsKey(key)) return;
             if (!choices.TryGetValue(key, out var assignment))
             {
-                ScopeDiagnostic("recorded hero spawn: no matching saved deck for character [" + key.Substring(0, 6) + "].");
+                ScopeDiagnostic("hero spawn: no matching saved deck for character [" + key.Substring(0, 6) + "].");
                 return;
             }
-            ScopeDiagnostic("recorded hero spawn: matched saved deck [" + key.Substring(0, 6) + "] with " + assignment.Cards.Length + " cards.");
+            ScopeDiagnostic("hero spawn: matched saved deck [" + key.Substring(0, 6) + "] with " + assignment.Cards.Length + " cards.");
             // Consume once even when native validation fails; no repeated
             // inventory resets whenever a hero is deselected and reselected.
             choices.Remove(key);
@@ -503,8 +661,8 @@ internal static class StartingDecks
                     throw new InvalidOperationException("Could not construct complete starting hand.");
             }
             if (!BeforeFirstBoard(state)) throw new InvalidOperationException("Starting deck session changed.");
-            // SpawnRecordedPlayerPieces constructs RecordedPlayerPiece AFTER
-            // this postfix. Normal resume/spawn events carry the staged hand.
+            // Both native fresh spawn paths publish the Piece AFTER this
+            // postfix. Native spawn events carry the staged hand.
             inventorySetter.Invoke(__result, new object[] { staged });
             applied.Add(key, assignment);
             Report("Starting deck ready: " + assignment.HeroName + " (" + ids.Count + " cards).");

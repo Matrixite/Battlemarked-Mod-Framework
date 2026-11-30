@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.46-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.47-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.47 — Custom hands on the game's normal hero-spawn path
+
+The v0.6.46 user log confirms the saved six-card deck, fresh local campaign capture, and native GameState setup, but reports `applied=0` at the first playable board. It does **not** contain a recorded-hero spawn. Verified native IL2CPP code instead routes ordinary saved character sheets through `SpawnHeroPieceForPlayers.TrySpawnCharacterSheets`, returning the native `PieceSpawner.SpawnPieces` coroutine, whose `MoveNext` constructs the hero via `SpawnPieceInternal`. BMF now captures only that specific local-hero coroutine and temporarily scopes the staged inventory override to its own native spawner. The prior recorded-spawn path remains supported.
+
+Entering `PlayingLevel` no longer closes the replacement window before normal heroes have spawned. The first stage and live board are tracked; the window closes at native first-turn start, observed started turn queue, or a board/stage departure. Session, local host, original character sheet, owner, card registry, capacity, backpack and one-application guards remain. Saved deck preferences are not modified; using normal decks on resumes and later boards is unchanged. New source regression checks cover both coroutine routing and the first-turn boundary. Native gameplay acceptance on Windows is still required.
 
 ## v0.6.46 — Apply saved decks at fresh hero creation
 
