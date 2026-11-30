@@ -14,7 +14,7 @@ class MainMenuStartingFormsTests(unittest.TestCase):
         for item in ('"Jade.Application.AppStateMainMenu"', '"Enter"', '"Exit"', 'get_MainMenuModel',
                      'CaptureMenu', 'ReleaseMenu', 'Plugin.Instance?.VerifiedGame'):
             self.assertIn(item, source)
-        starting = self.read("HeroStartingForms.cs")
+        starting = self.read("HouseRules.cs")
         self.assertIn("StartingFormMenu.Attach", starting)
         self.assertIn("StartingFormMenu.Stop", starting)
 

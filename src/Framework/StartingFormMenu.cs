@@ -23,8 +23,9 @@ internal static class StartingFormMenu
     private static DateTime nextRefresh;
     private static bool ready;
     internal static string Status { get; private set; } = "Waiting for the main menu.";
+    internal static long MenuGeneration { get; private set; }
     internal static bool IsMenuActive => CaptureAllowed && menuState != null && menuState.Pointer != IntPtr.Zero;
-    internal static bool IsOpen => IsMenuActive && Plugin.Instance?.HeroFormsEnabled == true;
+    internal static bool IsOpen => IsMenuActive && getDefinition != null && Plugin.Instance?.HeroFormsEnabled == true;
     internal static bool NeedsRefresh => IsOpen && !ready && DateTime.UtcNow >= nextRefresh;
     internal static IReadOnlyList<HeroStartingForms.Choice> Heroes => heroes;
     internal static IReadOnlyList<Monster> Monsters => monsters;
@@ -65,28 +66,40 @@ internal static class StartingFormMenu
             storageType = Load("Jade.Storage", "Jade.Storage.CharacterSheetsStorage");
             sheetType = Load("Jade.GameModel", "Jade.GameModel.CharacterSheet");
             sheetIdType = sheetType.GetProperty("characterSheetId")?.PropertyType;
-            registryType = Load("GameDefinitions", "Jade.GameDefinitions.PieceRegistry");
-            definitionType = Load("GameDefinitions", "Jade.GameDefinitions.PieceDefinition");
-            wrapperType = Load("GameDefinitions", "Jade.GameDefinitions.PieceWithDefinition");
-            formIdType = Load("Jade.GameModel", "Jade.GameModel.PieceTypeId");
-            formIdCtor = formIdType.GetConstructor(new[] { typeof(string), typeof(string) });
-            if (sheetIdType == null || formIdCtor == null) throw new InvalidOperationException("Native starting-form identities unavailable.");
+            if (sheetIdType == null) throw new InvalidOperationException("Native saved-character identity unavailable.");
             Exact(stateType, "get_MainMenuModel", menuModelType);
             Exact(menuModelType, "get_CharacterSheetsStorage", Load("Jade.Storage", "Jade.Storage.ICharacterSheetsStorage"));
-            Exact(menuModelType, "get_PieceRegistry", registryType);
             allSheets = Exact(storageType, "GetAllCharacterSheets", null);
             if (!allSheets.ReturnType.IsGenericType || allSheets.ReturnType.GetGenericArguments().Length != 1 ||
                 allSheets.ReturnType.GetGenericArguments()[0] != sheetType)
                 throw new InvalidOperationException("Unexpected local character list.");
             ownsSheet = Exact(storageType, "DoesCharacterSheetBelongingToLocalPlayer", typeof(bool), sheetIdType);
-            getDefinition = Exact(registryType, "GetPieceDefinition", definitionType, formIdType);
             var enter = Exact(stateType, "Enter", typeof(Il2CppSystem.Collections.IEnumerator));
             var exit = Exact(stateType, "Exit", typeof(Il2CppSystem.Collections.IEnumerator));
             // Install exit first; do not leave an uncancelled enter hook if binding fails.
             context.Patches.Patch(exit, prefix: Hook(nameof(ReleaseMenu)));
             context.Patches.Patch(enter, prefix: Hook(nameof(CaptureMenu)));
             ctx = context;
-            context.Log.LogInfo("BMF starting forms: native main menu catalog attached.");
+            context.Log.LogInfo("BMF: native main menu saved-hero catalog attached.");
+            // Monster catalog bindings are optional for the shared saved-hero
+            // picker: a failure here must not disable Starting Decks.
+            try
+            {
+                registryType = Load("GameDefinitions", "Jade.GameDefinitions.PieceRegistry");
+                definitionType = Load("GameDefinitions", "Jade.GameDefinitions.PieceDefinition");
+                wrapperType = Load("GameDefinitions", "Jade.GameDefinitions.PieceWithDefinition");
+                formIdType = Load("Jade.GameModel", "Jade.GameModel.PieceTypeId");
+                formIdCtor = formIdType.GetConstructor(new[] { typeof(string), typeof(string) });
+                if (formIdCtor == null) throw new InvalidOperationException("Native starting-form identity unavailable.");
+                Exact(menuModelType, "get_PieceRegistry", registryType);
+                getDefinition = Exact(registryType, "GetPieceDefinition", definitionType, formIdType);
+                context.Log.LogInfo("BMF starting forms: native main menu monster catalog attached.");
+            }
+            catch (Exception ex)
+            {
+                getDefinition = null;
+                context.Log.LogWarning("BMF starting forms menu catalog: " + ex.GetBaseException().Message);
+            }
         }
         catch (Exception ex)
         {
@@ -99,10 +112,12 @@ internal static class StartingFormMenu
     {
         ctx = null;
         menuState = null;
+        getDefinition = null;
         ClearCatalog();
     }
     private static void ClearCatalog()
     {
+        MenuGeneration++;
         heroes.Clear(); monsters.Clear(); ready = false;
         nextRefresh = DateTime.MinValue;
         Status = "Waiting for the main menu.";
@@ -138,14 +153,15 @@ internal static class StartingFormMenu
         }
         catch { return null; } // Non-GUID sheets require a verified account.
     }
-    private static Menu ReadMenu()
+    private static Menu ReadMenu(bool requirePieceRegistry = true)
     {
         if (!IsMenuActive) throw new InvalidOperationException("Main menu is no longer active.");
         var model = Cast(Call(menuState, "get_MainMenuModel"), menuModelType);
         if (model == null) throw new InvalidOperationException("Waiting for the main menu to finish loading.");
         var storage = Cast(Call(model, "get_CharacterSheetsStorage"), storageType);
-        var registry = Cast(Call(model, "get_PieceRegistry"), registryType);
-        if (storage == null || registry == null) throw new InvalidOperationException("Waiting for local hero and piece registries.");
+        var registry = requirePieceRegistry ? Cast(Call(model, "get_PieceRegistry"), registryType) : null;
+        if (storage == null || (requirePieceRegistry && registry == null))
+            throw new InvalidOperationException("Waiting for local hero data.");
         return new Menu { Storage = storage, Registry = registry, Account = Account(model) };
     }
 
@@ -188,7 +204,7 @@ internal static class StartingFormMenu
     internal static List<HeroStartingForms.Choice> ReadDeckHeroes()
     {
         if (!IsMenuActive) return new List<HeroStartingForms.Choice>();
-        try { return ReadHeroes(ReadMenu()); }
+        try { return ReadHeroes(ReadMenu(false)); }
         catch { return new List<HeroStartingForms.Choice>(); }
     }
 

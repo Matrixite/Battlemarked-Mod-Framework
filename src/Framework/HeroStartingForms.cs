@@ -64,7 +64,6 @@ internal static class HeroStartingForms
             if (idCtor == null) throw new InvalidOperationException("Native monster ID constructor unavailable.");
             store = new StartingFormStore(Path.Combine(context.DataDirectory, "starting-forms.json"));
             ctx = context;
-            StartingFormMenu.Attach(context);
             Status = "Choose a saved character and monster for the next adventure.";
         }
         catch (Exception ex)
@@ -76,7 +75,6 @@ internal static class HeroStartingForms
     }
     internal static void Stop()
     {
-        StartingFormMenu.Stop();
         CancelRelocation();
         ctx = null; enabled = null; store = null; party.Clear();
         run = new StartingFormRun(); nextTick = DateTime.MinValue;

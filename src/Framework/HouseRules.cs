@@ -372,6 +372,7 @@ internal sealed class HouseRules : BattlemarkedModule
                 ctx.Patches.Patch(constructor, postfix: Hook(nameof(CaptureDebugSpawnContext)));
             }
             catch (Exception ex) { ctx.Log.LogWarning("Optional level editor spawn capture: " + ex.Message); }
+            StartingFormMenu.Attach(ctx);
             HeroForms.Attach(ctx);
             RecurringCards.Attach(ctx);
             HandSize.Attach(ctx);
@@ -1263,5 +1264,5 @@ internal sealed class HouseRules : BattlemarkedModule
         }
         catch (Exception ex) { ctx.Log.LogWarning("House rules report: " + ex.Message); }
     }
-    public override void OnStop() { StartingDecks.Stop(); EnemyMover.Stop(); HeroForms.Stop(); RecurringCards.Stop(); HandSize.Stop(); debugCardRegistries.Clear(); debugSpawnContexts.Clear(); debugBoardHandler = null; health?.CancelForTransition("Module stopped"); LoseScope("module stopped"); if (ReferenceEquals(running, this)) { running = null; model = null; } Write(); health?.Write(); }
+    public override void OnStop() { StartingDecks.Stop(); StartingFormMenu.Stop(); EnemyMover.Stop(); HeroForms.Stop(); RecurringCards.Stop(); HandSize.Stop(); debugCardRegistries.Clear(); debugSpawnContexts.Clear(); debugBoardHandler = null; health?.CancelForTransition("Module stopped"); LoseScope("module stopped"); if (ReferenceEquals(running, this)) { running = null; model = null; } Write(); health?.Write(); }
 }

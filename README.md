@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.43-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.44-alpha
 
 ## First stable release automation
 
@@ -8,13 +8,19 @@ The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates th
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
 
+## v0.6.44 — Edit Starting Decks at the main menu
+
+After a full restart to load the update, open F10 > Mods and enable **Starting Decks** (House Rules must be running). Open **Decks** while still at the main menu, choose a local saved hero with the arrows, search and add/remove cards, then press **Save starting deck**. Repeat for any other hero. BMF now captures the game's loaded startup card registry before the first campaign, refreshes when entering the main menu, and retries while local saved heroes or cards are still loading. **Refresh** is available if you create a new hero or need to update the list. Hero Forms and Developer mode are not required, and existing starter-deck preferences are preserved. If the catalog stays empty, check the BepInEx log for confirmation of the startup registry capture; Windows game testing is pending.
+
+Preferences still apply only to the next new verified local solo adventure, not a resumed or already active inventory.
+
 ## v0.6.43 — Starting Decks native binding correction
 
 Fixes the v0.6.42 Decks tab reporting that `Jade.GameModel.GameMode` could not be loaded from `Jade.GameModel.dll`. The verified metadata places that enum in SharedTypes.dll. BMF now resolves the unique native StartNewCampaign enum/int signature directly, retaining the same fresh local-session guards. Corrects the optional CardShopHelper catalog capture's CampaignRegistry namespace as well. Saved deck preferences are unchanged; Windows gameplay testing remains pending.
 
 ## v0.6.42 — Custom Starting Decks
 
-Enable **Starting Decks** in F10 > Mods (House Rules must be running), then open the new **Decks** tab. At the main menu select a saved character with the arrows, use **Refresh** and search the loaded card catalog, add/remove card slots (including duplicates), and press **Save starting deck**. Repeat for different characters. **Use normal deck next adventure** removes only that character's saved preference. Cards from all loaded, non-developer definitions are candidates, but the native card registry must confirm every exact ID/GUID before application. If card assets have not loaded at the main menu, visit a disposable local game, return to the menu and refresh; the catalog retains managed previews during the running process.
+Enable **Starting Decks** in F10 > Mods (House Rules must be running), then open the new **Decks** tab. At the main menu select a saved character with the arrows, use **Refresh** and search the loaded card catalog, add/remove card slots (including duplicates), and press **Save starting deck**. Repeat for different characters. **Use normal deck next adventure** removes only that character's saved preference. Cards from all loaded, non-developer definitions are candidates, but the native card registry must confirm every exact ID/GUID before application. v0.6.44 reads the startup registry so visiting a local game first is no longer the intended workflow; the catalog retains managed previews during the running process.
 
 The feature defaults off, works without Developer mode or Hero Forms enabled, and stores separate per-character choices across restarts. Preferences are snapshotted when starting a **new local solo campaign**, then replace the native starter hand once in the native fresh recorded-hero creation path. The chosen hand must fit native capacity, or the enabled Hand Size limit (maximum 30 slots). Existing backpack cards remain unchanged. If a selected card is not registered or the deck does not fit, BMF keeps the native inventory rather than partially applying the deck. A custom deck successfully applied to the original hero is also used by that hero's first-board automated Starting Form; ordinary manual transforms and later carry-over use the existing enemy deck behavior. Cards dependent on a particular hero's native abilities may still be unsuitable for other forms.
 
