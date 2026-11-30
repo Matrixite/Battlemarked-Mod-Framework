@@ -134,7 +134,7 @@ internal static class HeroFormPersistence
             tryGetPiece = Exact(Model("BoardHelpers"), "TryGetPiece", true, typeof(bool),
                 Model("Board"), pieceIdType, pieceType.MakeByRefType());
             isDead = Exact(Model("PieceHelpers"), "IsDead", true, typeof(bool), pieceType);
-            var spawn = Exact(Logic("PieceSpawner"), "SpawnPieceInternal", false, pieceType, Logic("SpawnData"), typeof(int));
+            var spawn = Exact(Logic("PieceSpawner"), "SpawnPieceInternal", false, pieceType, Model("SpawnData"), typeof(int));
             var processor = Logic("EndOfScenarioStepStateProcessor");
             foreach (var name in new[] { "<EndCurrentScenarioStepAndMoveToNext>d__16", "<CompleteScenario>d__17" })
             {

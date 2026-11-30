@@ -1,4 +1,13 @@
-# v0.6.47-alpha validation
+# v0.6.48-alpha validation
+
+## v0.6.48 native assembly binding corrections
+
+The user confirmed Custom Starting Decks works in v0.6.47; the Windows log records a six-card saved hand for Berrsirr, `applied=1, remaining saved choices=0` before the first turn, and subsequent card execution. Multiple distinct decks, Starting Forms integration, resume and later-level behavior remain acceptance cases.
+
+The same log reports carry-over and movement initialization TypeLoadExceptions. The supplied version-39 IL2CPP metadata image table maps type index 17021 (`Jade.GameModel.SpawnData`) to Jade.GameModel.dll and index 11040 (`Jade.GameLogic.ActionHierarchyNode`) to GameDefinitions.dll. The supplied GameAssembly SHA-256 matches the verified target C195E177AB5986C26D9E168517A2712DB451A35B79847768883550B05B829280. Reviewed the remaining explicit type bindings in both modules against metadata, and verified the two native level-transition iterator names. Two targeted source checks fail on the original bindings and pass after the corrections; Python regression contracts are added for both. The full test suite, Windows compilation and native movement/carry-over gameplay have not been run here. No changes to StartingDecks.cs or native request authorization.
+
+Acceptance: update and restart; confirm the log contains `BMF hero form carry-over: native spawn and level transition hooks ready` and `BMF enemy move: native request and force-movement bindings attached` instead of the two prior TypeLoadExceptions. Test a transformed hero advancing a level and entering a new adventure in the same process; test direct movement of a 1x1 enemy and automatic relocation of a blocked large Starting Form in disposable local solo adventures. Confirm the same piece moves to the chosen legal destination, carry-over retains the latest form, and unrelated/multiplayer requests remain blocked. Check the new log for any further native binding error. Recheck the working saved six-card starting deck.
+
 
 ## v0.6.47 normal hero-spawn integration
 

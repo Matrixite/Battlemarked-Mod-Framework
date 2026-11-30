@@ -83,7 +83,8 @@ internal static class EnemyMover
             var point = Model("IntPoint2D");
             var actionContext = Definition("ActionContext");
             animationType = Definition("TeleportAnimationUseDefaultTeleport");
-            hierarchyType = Logic("ActionHierarchyNode");
+            // Native type lives in GameDefinitions.dll despite its GameLogic namespace.
+            hierarchyType = Load("GameDefinitions", "Jade.GameLogic.ActionHierarchyNode");
             makeContext = Exact(Logic("PieceOverlapResolutionHelper"), "CreateActionContext", true, actionContext, piece, point);
             var expected = new[] { piece, point, Definition("TeleportAnimationBase"), actionContext, hierarchyType };
             foreach (var method in helper.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
