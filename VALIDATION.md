@@ -1,4 +1,10 @@
-# v0.6.66-alpha validation
+# v0.6.67-alpha validation
+
+## v0.6.67 magenta material correction
+
+The supplied screenshot shows visible wall geometry with Unity's characteristic magenta error material. This demonstrates a visual failure; the exact shader/variant is not established without the game log. Replace the shader-name lookup and new blank material with a bounded scan of active loaded scene MeshRenderers whose layers are rendered by the camera. Prefer opaque rock/wall/terrain materials, reject the error shader, clone the actual source material and preserve its shader/keywords; assign the generated atlas where a known base-map input exists. Supply vertex colours, UV2 and tangents for native shader compatibility. Log the source object, material, shader and whether the generated or native texture is used. Existing materials and native wall edge logic remain untouched.
+
+One new source contract failed before this fix and now passes; 136 development and 14 release checks pass. Live Windows compilation and rendering still require user verification.
 
 ## v0.6.66 masonry rendering
 

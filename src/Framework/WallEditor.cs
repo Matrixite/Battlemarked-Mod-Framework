@@ -150,7 +150,7 @@ internal static class WallEditor
         try
         {
             return WallVisual.Create("BMF editor wall "+e.Key,(a+b)*0.5f,
-                Quaternion.LookRotation(delta.normalized,Vector3.up),spacing,WallVisual.VisibleLayer(camera,live.Scene));
+                Quaternion.LookRotation(delta.normalized,Vector3.up),spacing,WallVisual.VisibleLayer(camera,live.Scene),camera,live.Scene);
         }
         catch
         {

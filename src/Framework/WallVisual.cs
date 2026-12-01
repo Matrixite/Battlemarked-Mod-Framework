@@ -6,7 +6,8 @@ using UObject = UnityEngine.Object;
 namespace Battlemarked.ModFramework;
 
 // Original procedural masonry: explicit mesh and UV atlas, no dependency on
-// Unity's built-in cube mesh/default material or undocumented game assets.
+// Unity's built-in cube mesh/default material. The installed game supplies
+// a tested-in-scene material variant; all generated geometry is original.
 internal static class WallVisual
 {
     private static Mesh mesh;
@@ -65,8 +66,14 @@ internal static class WallVisual
         mesh.name = "BMF masonry wall mesh";
         mesh.vertices = NativeArray(geo.Vertices);
         mesh.uv = NativeArray(geo.UV);
+        mesh.uv2 = NativeArray(geo.UV);
+        // Some native scenery shaders multiply the texture by vertex colours.
+        var colours = new Il2CppStructArray<Color>(geo.Vertices.Count);
+        for (int i=0; i<geo.Vertices.Count; i++) colours[i]=Color.white;
+        mesh.colors=colours;
         mesh.triangles = NativeArray(geo.Triangles);
         mesh.RecalculateNormals();
+        mesh.RecalculateTangents();
         mesh.RecalculateBounds();
         if (mesh.vertexCount != geo.Vertices.Count)
             throw new InvalidOperationException("Generated wall mesh did not upload.");
@@ -104,13 +111,19 @@ internal static class WallVisual
         texture.Apply(false,false);
     }
 
+    private static readonly string[] BaseMaps = { "_BaseMap", "_MainTex", "_BaseColorMap", "_UnlitColorMap" };
+    private static bool HasBaseMap(Material candidate) => BaseMaps.Any(property=>candidate.HasProperty(property));
+
     private static bool SetStoneTexture(Material candidate)
     {
-        bool hasMap = candidate.HasProperty("_BaseMap") || candidate.HasProperty("_MainTex") ||
-            candidate.HasProperty("_BaseColorMap") || candidate.HasProperty("_UnlitColorMap");
-        if (!hasMap) return false;
-        foreach (string property in new[] { "_BaseMap", "_MainTex", "_BaseColorMap", "_UnlitColorMap" })
-            if (candidate.HasProperty(property)) candidate.SetTexture(property,texture);
+        if (!HasBaseMap(candidate)) return false;
+        foreach (string property in BaseMaps)
+            if (candidate.HasProperty(property))
+            {
+                candidate.SetTexture(property,texture);
+                candidate.SetTextureScale(property,Vector2.one);
+                candidate.SetTextureOffset(property,Vector2.zero);
+            }
         foreach (string property in new[] { "_BaseColor", "_Color", "_UnlitColor" })
             if (candidate.HasProperty(property)) candidate.SetColor(property,Color.white);
         if (candidate.HasProperty("_Metallic")) candidate.SetFloat("_Metallic",0f);
@@ -118,37 +131,95 @@ internal static class WallVisual
         return true;
     }
 
-    private static void BuildMaterial()
+    // A name-based shader lookup can return a shader whose required variant was stripped
+    // in the player build, leading to pink geometry even when isSupported
+    // succeeds. Prefer a material already used by visible opaque scenery.
+    // Copy its exact shader/keywords/passes, not just its shader name.
+    private static List<(Material Source, string ObjectName, float Score)> FindSceneryMaterials(
+        Camera camera, int scene, Vector3 position, float spacing)
     {
-        // The game metadata includes URP. Never rely on the default primitive shader
-        // (it can be stripped or incompatible with the active render pipeline).
-        foreach (string name in new[] { "Universal Render Pipeline/Lit", "Universal Render Pipeline/Simple Lit",
-            "Universal Render Pipeline/Unlit", "HDRP/Lit", "HDRP/Unlit", "Standard", "Unlit/Texture" })
+        var results=new List<(Material Source,string ObjectName,float Score)>();
+        int mask=camera.cullingMask;
+        var renderers=Resources.FindObjectsOfTypeAll(Il2CppType.From(typeof(MeshRenderer)));
+        var cast=LevelEditor.FindCast(typeof(MeshRenderer));
+        int inspected=0;
+        if (renderers==null) return results;
+        foreach (var obj in renderers)
         {
-            var shader=Shader.Find(name);
-            if (shader==null || !shader.isSupported) continue;
-            var candidate=new Material(shader);
+            if (++inspected>4096) break;
             try
             {
-                if (!SetStoneTexture(candidate)) { UObject.Destroy(candidate); continue; }
-                candidate.name="BMF original masonry material";
+                if (obj==null || cast.Invoke(obj,null) is not MeshRenderer r || r==null || !r.enabled) continue;
+                var go=r.gameObject;
+                if (go==null || !go.activeInHierarchy || !go.scene.IsValid() || !go.scene.isLoaded ||
+                    (mask & (1<<go.layer))==0 || go.name.StartsWith("BMF editor wall",StringComparison.Ordinal)) continue;
+                var materials=r.sharedMaterials;
+                if (materials==null) continue;
+                float distance=(r.bounds.center-position).sqrMagnitude / (spacing*spacing);
+                if (!float.IsFinite(distance)) continue;
+                int slots=0;
+                foreach (var source in materials)
+                {
+                    if (++slots>16) break;
+                    if (source==null || source.shader==null || !source.shader.isSupported ||
+                        source.shader.name.Contains("InternalErrorShader",StringComparison.OrdinalIgnoreCase) ||
+                        source.shader.name.StartsWith("Hidden/",StringComparison.OrdinalIgnoreCase) ||
+                        source.renderQueue>2500 || source.passCount<1) continue;
+                    string name=(go.name+" "+source.name).ToLowerInvariant();
+                    bool rock=name.Contains("stone") || name.Contains("rock") || name.Contains("wall") || name.Contains("cliff");
+                    bool terrain=name.Contains("floor") || name.Contains("ground") || name.Contains("terrain") ||
+                        name.Contains("tile") || name.Contains("board") || name.Contains("dungeon") || name.Contains("environment");
+                    // A nearby rendered mesh with a conventional texture map
+                    // is a last resort when scenery names are generic.
+                    if (!rock && !terrain && (!r.isVisible || distance>49f || !HasBaseMap(source))) continue;
+                    float score=(rock?2000f:terrain?1000f:0f)+(go.scene.handle==scene?100f:0f)+(r.isVisible?100f:0f)+
+                        (HasBaseMap(source)?100f:0f)-Math.Min(distance,900f);
+                    results.Add((source,go.name,score));
+                }
+            }
+            catch (Exception ex)
+            { Plugin.Instance?.Log.LogDebug("BMF scenery material skipped: "+ex.GetBaseException().Message); }
+        }
+        // The same material may be shared by many meshes; best instance first.
+        return results.OrderByDescending(item=>item.Score).GroupBy(item=>item.Source.Pointer)
+            .Select(group=>group.First()).ToList();
+    }
+
+    private static void BuildMaterial(Camera camera,int scene,Vector3 position,float spacing)
+    {
+        foreach (var entry in FindSceneryMaterials(camera,scene,position,spacing))
+        {
+            var source=entry.Source;
+            Material candidate=null;
+            try
+            {
+                // Preserve the exact native variant and render state. If the
+                // game uses a custom texture input, retain the source's native
+                // surface rather than assigning an incompatible shader.
+                candidate=new Material(source);
+                bool generated=SetStoneTexture(candidate);
+                if (candidate.shader==null || candidate.shader.Pointer!=source.shader.Pointer || candidate.passCount<1)
+                    throw new InvalidOperationException("Scenery material clone did not retain its shader.");
+                candidate.name="BMF masonry material";
                 material=candidate;
+                Plugin.Instance?.Log.LogInfo("BMF wall material source: "+entry.ObjectName+" / "+source.name+
+                    " / "+source.shader.name+"; "+(generated?"generated stone texture":"retained native surface"));
                 return;
             }
             catch (Exception ex)
             {
-                UObject.Destroy(candidate);
-                Plugin.Instance?.Log.LogWarning("BMF wall shader "+name+": "+ex.GetBaseException().Message);
+                if (candidate!=null) UObject.Destroy(candidate);
+                Plugin.Instance?.Log.LogWarning("BMF scenery material clone rejected: "+ex.GetBaseException().Message);
             }
         }
-        throw new InvalidOperationException("No supported textured wall shader found; wall not placed.");
+        throw new InvalidOperationException("No compatible live scenery material found; wall not placed.");
     }
 
-    private static void EnsureAssets()
+    private static void EnsureAssets(Camera camera,int scene,Vector3 position,float spacing)
     {
         if (mesh!=null && texture!=null && material!=null) return;
         Release();
-        try { BuildMesh(); BuildTexture(); BuildMaterial(); }
+        try { BuildMesh(); BuildTexture(); BuildMaterial(camera,scene,position,spacing); }
         catch { Release(); throw; }
     }
 
@@ -186,9 +257,9 @@ internal static class WallVisual
         throw new InvalidOperationException("No camera-visible board geometry layer found; wall not placed.");
     }
 
-    internal static GameObject Create(string name, Vector3 position, Quaternion rotation, float spacing, int layer)
+    internal static GameObject Create(string name, Vector3 position, Quaternion rotation, float spacing, int layer, Camera camera, int scene)
     {
-        EnsureAssets();
+        EnsureAssets(camera,scene,position,spacing);
         var root=new GameObject(name);
         try
         {
@@ -206,7 +277,7 @@ internal static class WallVisual
                 renderer.sharedMaterial==null || renderer.sharedMaterial.Pointer!=material.Pointer)
                 throw new InvalidOperationException("Wall mesh/material assignment failed.");
             Plugin.Instance?.Log.LogInfo("BMF wall visual: "+mesh.vertexCount+" vertices, "+
-                texture.width+"x"+texture.height+" texture, shader "+material.shader.name+", layer "+layer);
+                texture.width+"x"+texture.height+" generated atlas, shader "+material.shader.name+", layer "+layer);
             return root;
         }
         catch { UObject.Destroy(root); throw; }

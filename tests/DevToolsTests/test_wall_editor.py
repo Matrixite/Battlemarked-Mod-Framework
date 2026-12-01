@@ -54,8 +54,8 @@ class WallEditorTests(unittest.TestCase):
         s = (SRC / 'WallVisual.cs').read_text()
         for token in ('new Mesh()', 'mesh.vertices', 'mesh.triangles', 'mesh.uv',
                       'MeshFilter', 'MeshRenderer', 'sharedMesh', 'sharedMaterial',
-                      'new Texture2D', 'SetPixels', 'Shader.Find', 'isSupported',
-                      'Universal Render Pipeline/Lit', '_BaseMap', 'AppendBox',
+                      'new Texture2D', 'SetPixels', 'new Material(source)', 'isSupported',
+                      'FindSceneryMaterials', '_BaseMap', 'AppendBox',
                       'RecalculateNormals', 'RecalculateBounds', 'Release'):
             self.assertIn(token,s)
         w = (SRC / 'WallEditor.cs').read_text()
@@ -73,3 +73,12 @@ class WallEditorTests(unittest.TestCase):
         w = (SRC / 'WallEditor.cs').read_text()
         self.assertIn('WallVisual.VisibleLayer(camera,live.Scene)', w)
         self.assertIn('get_ActiveCamera', w)
+
+    def test_wall_material_clones_live_opaque_scenery_variant(self):
+        s = (SRC / 'WallVisual.cs').read_text()
+        for token in ('FindSceneryMaterials', 'new Material(source)', 'sharedMaterials',
+                      'camera.cullingMask', 'go.scene.isLoaded', 'source.renderQueue',
+                      'SetStoneTexture(candidate)', 'BMF wall material source', 'InternalErrorShader'):
+            self.assertIn(token,s)
+        self.assertNotIn('Shader.Find(',s)
+        self.assertNotIn('new Material(shader)',s)
