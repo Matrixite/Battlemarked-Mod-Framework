@@ -1,4 +1,12 @@
-# v0.6.58-alpha validation
+# v0.6.59-alpha validation
+
+## v0.6.59 extended native removal
+
+The supplied interop report identifies TileEffects.TryGetTileEffectsAt(IntPoint2D, out List<TileEffectInstance>), RequestHandlerSpawnTileEffect.tileEffectApplyHelper, TileEffectApplyHelper.tileEffectRemovalHelper, and TileEffectRemovalHelper.RemoveSingleTileEffectWithDelay(TileEffectInstance, float, TileEffectDefinition, Board, TileEffects, TileEffectRemovalContext, TileEffectRemovalRequests, ActionHierarchyNode). The native single-effect coroutine is bound with exact types. Its context and request lists use the native constructors, with no touching piece, empty damage/removal lists and TileConnectionRule.None. The editor verifies the registered definition, matching view/authoritative tile-effect type, team and lifetime, selected view pointer, empty tile and native registry. It rejects ambiguous stacks and native on-removal actions or gold grants rather than risk damage or extra gameplay changes. No raw tile-list mutation or damage request is used.
+
+POI deletion uses the established PieceDespawner coroutine, only after observing a matching piece on the previously empty placement tile following a submitted editor spawn. Receipts are bounded and session-bound, and the selected piece identity/position and protections are rechecked before the simulation uses the native despawner. This is not a persistent provenance record and is not permission to delete pre-existing campaign POIs.
+
+Three added source contracts cover both paths; they failed before implementation and pass now. All 125 development source checks and 13 release checks pass. The Windows game and SDK are unavailable here; compile and live acceptance are pending. Use a disposable local solo board to place and remove a fresh chest, fountain and an eligible single hazard, confirm that each tile becomes vacant and supports another placement, and check that existing native opening/healing, enemy/prop deletion, and prop relocation still work. Try a campaign-authored interactable and an unsupported effect to confirm refusal.
 
 ## v0.6.58 native deletion
 

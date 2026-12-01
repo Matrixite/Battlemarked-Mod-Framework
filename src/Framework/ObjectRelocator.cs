@@ -14,7 +14,10 @@ internal static class ObjectRelocator
     private static Type requestType, commandType, handlerType, interactType, requestIdType, handlerInterface;
     private static MethodInfo forceMove, makeContext, despawn, addPiece;
     private static ConstructorInfo pieceListCtor;
-    private static Type despawnerType;
+    private static Type despawnerType, trapHandlerType, trapHelperType;
+    private static MethodInfo removeTileEffect;
+    private static ConstructorInfo removalContextCtor, removalRequestsCtor;
+    private static object singleTilePattern;
     private static readonly Dictionary<IntPtr, (Il2CppObjectBase State, Il2CppObjectBase Helper)> despawners = new();
     private static MemberInfo coroutineMember;
     private static Type animationType, hierarchyType;
@@ -26,7 +29,8 @@ internal static class ObjectRelocator
         internal LevelEditor.Context Context;
         internal string Token, Session, TypeKey, Level;
         internal IntPtr ViewPiece;
-        internal bool Delete, PropOnly;
+        internal bool Delete, PropOnly, Poi, Trap;
+        internal Il2CppObjectBase TileRegistry;
         internal ulong Host;
         internal int Id, X, Y, DestX, DestY;
         internal DateTime Expires;
@@ -45,7 +49,9 @@ internal static class ObjectRelocator
         Plugin.Instance?.DeveloperModeEnabled == true;
     internal static bool DeleteReady => CaptureAllowed && Plugin.Instance?.DeveloperModeEnabled == true &&
         despawn != null && pieceListCtor != null && addPiece != null;
-    private static bool Allowed(Command command) => command.Delete ? DeleteReady : Ready;
+    internal static bool TrapDeleteReady => CaptureAllowed && Plugin.Instance?.DeveloperModeEnabled == true &&
+        removeTileEffect != null && removalContextCtor != null && removalRequestsCtor != null;
+    private static bool Allowed(Command command) => command.Trap ? TrapDeleteReady : command.Delete ? DeleteReady : Ready;
     private static MethodInfo Exact(Type type, string name, bool isStatic, Type result, params Type[] args)
     {
         var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic |
@@ -121,6 +127,12 @@ internal static class ObjectRelocator
             ctx = context;
             Status = "Native object editor ready.";
             context.Log.LogInfo("BMF object editor: native request and force-movement bindings attached.");
+            try { AttachTrapDeletion(); }
+            catch (Exception ex)
+            {
+                removeTileEffect = null;
+                context.Log.LogWarning("BMF native tile-effect deletion unavailable: " + ex.GetBaseException().Message);
+            }
             try { AttachDeletion(context); }
             catch (Exception ex)
             {
@@ -173,6 +185,61 @@ internal static class ObjectRelocator
         context.Log.LogInfo("BMF object editor: native no-damage despawn binding attached.");
     }
 
+    private static void AttachTrapDeletion()
+    {
+        trapHandlerType = Logic("RequestHandlerSpawnTileEffect");
+        trapHelperType = Logic("TileEffectRemovalHelper");
+        var contextType = Definition("TileEffectRemovalContext");
+        var requestsType = Definition("TileEffectRemovalRequests");
+        var patternType = Model("TileConnectionRule");
+        removeTileEffect = Exact(trapHelperType, "RemoveSingleTileEffectWithDelay", false, typeof(IEnumerator),
+            Model("TileEffectInstance"), typeof(float), Definition("TileEffectDefinition"), Model("Board"),
+            Model("TileEffects"), contextType, requestsType, hierarchyType);
+        // Native metadata contains a five-argument context and two-list request
+        // constructor; match parameter shapes, never manufacture a native object.
+        removalContextCtor = contextType.GetConstructors().Single(c =>
+        {
+            var p = c.GetParameters();
+            return p.Length == 5 && p[0].Name == "touchingPiece" && p[0].ParameterType.Name == "PieceWithDefinition" &&
+                IsNativeList(p[1].ParameterType, "StatusEffectWithDefinition") &&
+                IsNativeList(p[2].ParameterType, "DamageWithProperties") &&
+                IsNativeList(p[3].ParameterType, "TileEffectWithDefinition") && p[4].ParameterType == patternType;
+        });
+        removalRequestsCtor = requestsType.GetConstructors().Single(c =>
+        {
+            var p = c.GetParameters();
+            return p.Length == 2 && IsNativeList(p[0].ParameterType, "TileEffectTypeRemovalRequest") &&
+                IsNativeList(p[1].ParameterType, "TileEffectTagRemovalRequest");
+        });
+        singleTilePattern = Enum.Parse(patternType, "None");
+        ctx.Log.LogInfo("BMF native single-tile effect removal binding attached.");
+    }
+
+    private static bool IsNativeList(Type type, string elementName) => type.IsGenericType &&
+        type.GetGenericTypeDefinition().FullName == "Il2CppSystem.Collections.Generic.List`1" &&
+        type.GetGenericArguments()[0].Name == elementName && type.GetConstructor(Type.EmptyTypes) != null;
+
+    private static IEnumerator RemoveTileEffect(LevelEditor.Context simulation, Command command)
+    {
+        if (!trapHelperType.IsInstanceOfType(command.Helper) ||
+            !SameNative(Get(command.Helper, "tileEffectRegistry"), command.TileRegistry))
+            throw new InvalidOperationException("Native tile-effect registry changed.");
+        var target = LevelEditor.ValidateTileEffect(simulation, command.X, command.Y, command.TileRegistry);
+        if (target.Key != command.TypeKey)
+            throw new InvalidOperationException("Authoritative tile effect changed.");
+        var cp = removalContextCtor.GetParameters();
+        var rp = removalRequestsCtor.GetParameters();
+        var context = removalContextCtor.Invoke(new[] { null, Activator.CreateInstance(cp[1].ParameterType),
+            Activator.CreateInstance(cp[2].ParameterType), Activator.CreateInstance(cp[3].ParameterType), singleTilePattern });
+        var requests = removalRequestsCtor.Invoke(new[] { Activator.CreateInstance(rp[0].ParameterType),
+            Activator.CreateInstance(rp[1].ParameterType) });
+        var hierarchy = Activator.CreateInstance(hierarchyType, new object[] { "bmf-tile-effect-delete" });
+        var coroutine = removeTileEffect.Invoke(command.Helper, new[] { target.Effect, (object)0f, target.Definition,
+            simulation.Board, Get(simulation.Board, "tileEffects"), context, requests, hierarchy });
+        return Cast(coroutine, typeof(IEnumerator)) as IEnumerator ??
+            throw new InvalidOperationException("Native tile-effect removal coroutine unavailable.");
+    }
+
     private static void CaptureDespawner(object __1, object __3, object __result)
     {
         if (!CaptureAllowed || despawn == null) return;
@@ -207,6 +274,7 @@ internal static class ObjectRelocator
     {
         Cancel(); ctx = null; forceMove = null; makeContext = null; coroutineMember = null;
         despawn = null; addPiece = null; pieceListCtor = null; despawners.Clear();
+        removeTileEffect = null; removalContextCtor = null; removalRequestsCtor = null;
     }
 
     private static int Id(object piece) => (int)Call(Get(piece, "pieceId"), "get_Id");
@@ -253,7 +321,9 @@ internal static class ObjectRelocator
             Context = live, Token = "bmf-object-delete-" + Guid.NewGuid().ToString("N"),
             Session = Session(live.State), Host = (ulong)Call(Get(live.State, "hostPlayerId"), "get_Id"),
             Level = Level(live.Board), Id = Id(piece),
-            TypeKey = propOnly ? LevelEditor.ValidateEditableProp(live, piece) : LevelEditor.ValidateDeletablePiece(live, piece),
+            Poi = !propOnly && Get(piece, "isPOI") is bool poi && poi,
+            TypeKey = propOnly ? LevelEditor.ValidateEditableProp(live, piece) :
+                Get(piece, "isPOI") is bool isPoi && isPoi ? LevelEditor.ValidatePlacedPoi(live, piece) : LevelEditor.ValidateDeletablePiece(live, piece),
             ViewPiece = piece.Pointer, X = x, Y = y, Delete = true, PropOnly = propOnly,
             Expires = DateTime.UtcNow.AddSeconds(15)
         };
@@ -261,11 +331,31 @@ internal static class ObjectRelocator
         return Submit(live, command);
     }
 
+    internal static string QueueTrapDelete(LevelEditor.Context context, Il2CppObjectBase effect, string key, int x, int y)
+    {
+        if (!TrapDeleteReady || Waiting) throw new InvalidOperationException("Native trap deletion not ready.");
+        if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason) || !context.SameSession(live))
+            throw new InvalidOperationException("Trap deletion rejected: " + reason);
+        var registry = LevelEditor.CurrentTrapRegistry(live);
+        var target = LevelEditor.ValidateTileEffect(live, x, y, registry);
+        if (target.Key != key || !SameNative(target.Effect, effect))
+            throw new InvalidOperationException("Selected trap changed.");
+        var command = new Command
+        {
+            Context = live, Token = "bmf-tile-effect-delete-" + Guid.NewGuid().ToString("N"),
+            Session = Session(live.State), Host = (ulong)Call(Get(live.State, "hostPlayerId"), "get_Id"),
+            Level = Level(live.Board), TypeKey = key, ViewPiece = effect.Pointer, X = x, Y = y,
+            Delete = true, Trap = true, TileRegistry = registry, Expires = DateTime.UtcNow.AddSeconds(15)
+        };
+        return Submit(live, command);
+    }
+
     private static void ValidateSource(LevelEditor.Context context, object piece, Command command, bool isView)
     {
         if (piece is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero ||
             (isView && native.Pointer != command.ViewPiece) || Id(piece) != command.Id ||
-            (command.Delete && !command.PropOnly ? LevelEditor.ValidateDeletablePiece(context, piece) :
+            (command.Poi ? (isView ? LevelEditor.ValidatePlacedPoi(context, piece) : LevelEditor.ValidatePoiIdentity(context, piece)) :
+                command.Delete && !command.PropOnly ? LevelEditor.ValidateDeletablePiece(context, piece) :
                 LevelEditor.ValidateEditableProp(context, piece)) != command.TypeKey)
             throw new InvalidOperationException("Selected prop moved or changed.");
         if (command.Delete) return; // The selected occupied tile may be a corner of a multi-tile enemy.
@@ -316,7 +406,7 @@ internal static class ObjectRelocator
             if (!Matches(__0, command) || DateTime.UtcNow > command.Expires) return;
             // Only read the live runner for our exact request. Native fallback
             // runners are followed in their normal dispatch order, bounded.
-            Il2CppObjectBase debug = null, interact = null;
+            Il2CppObjectBase debug = null, interact = null, trapHandler = null;
             var runner = __instance as Il2CppObjectBase;
             var visited = new HashSet<IntPtr>();
             for (int i = 0; i < 8 && runner != null && runner.Pointer != IntPtr.Zero && visited.Add(runner.Pointer); i++)
@@ -324,8 +414,23 @@ internal static class ObjectRelocator
                 var dictionary = Get(runner, "requestHandlers");
                 debug ??= Handler(dictionary, "DebugCommand", handlerType);
                 if (!command.Delete) interact ??= Handler(dictionary, "Interact", interactType);
-                if (debug != null && (command.Delete || interact != null)) break;
+                if (command.Trap) trapHandler ??= Handler(dictionary, "SpawnTileEffect", trapHandlerType);
+                if (debug != null && (command.Trap ? trapHandler != null : command.Delete || interact != null)) break;
                 runner = Get(runner, "runnerForRequestIDontKnowOf") as Il2CppObjectBase;
+            }
+            if (command.Trap)
+            {
+                if (debug == null || trapHandler == null)
+                    throw new InvalidOperationException("Native tile-effect request handler unavailable.");
+                var apply = Cast(Get(trapHandler, "tileEffectApplyHelper"), Logic("TileEffectApplyHelper"));
+                var trapState = Cast(Get(apply, "gameState"), Model("GameState"));
+                var removal = Cast(Get(apply, "tileEffectRemovalHelper"), trapHelperType);
+                if (trapState == null || removal == null || !MatchState(trapState, command) ||
+                    !SameNative(Get(removal, "gameState"), trapState) ||
+                    !SameNative(Get(removal, "tileEffectRegistry"), command.TileRegistry))
+                    throw new InvalidOperationException("Native tile-effect helper or state changed.");
+                command.Handler = debug; command.State = trapState; command.Helper = removal;
+                return;
             }
             if (command.Delete)
             {
@@ -373,13 +478,27 @@ internal static class ObjectRelocator
             var board = Get(command.State, "board");
             if (Call(board, "get_IsLoaded") is not bool loaded || !loaded)
                 throw new InvalidOperationException("Native board not loaded.");
-            var piece = PieceAt(board, Point(command.X, command.Y));
-            ValidateSource(live, PieceAt(live.Board, Point(command.X, command.Y)), command, true);
-            if (!command.Delete) LevelEditor.ValidateObjectDestination(live, command.DestX, command.DestY);
             if (board is not Il2CppObjectBase nativeBoard || Get(board, "tileSet") is not Il2CppObjectBase tiles)
                 throw new InvalidOperationException("Authoritative board unavailable.");
             var simulation = new LevelEditor.Context(live.Scene, live.Model, command.State, nativeBoard, tiles,
                 live.Room, live.Registry, null);
+            if (command.Trap)
+            {
+                if (!SameNative(LevelEditor.CurrentTrapRegistry(live), command.TileRegistry))
+                    throw new InvalidOperationException("Current tile-effect registry changed.");
+                var effect = LevelEditor.ValidateTileEffect(live, command.X, command.Y, command.TileRegistry);
+                if (effect.Key != command.TypeKey || effect.Effect.Pointer != command.ViewPiece ||
+                    PieceAt(live.Board, Point(command.X, command.Y)) != null ||
+                    PieceAt(board, Point(command.X, command.Y)) != null)
+                    throw new InvalidOperationException("Selected tile effect or occupancy changed.");
+                __result = RemoveTileEffect(simulation, command);
+                Status = "Native trap deletion accepted; check the board.";
+                ctx.Log.LogInfo("BMF tile effect deletion: native removal coroutine returned.");
+                return false;
+            }
+            var piece = PieceAt(board, Point(command.X, command.Y));
+            ValidateSource(live, PieceAt(live.Board, Point(command.X, command.Y)), command, true);
+            if (!command.Delete) LevelEditor.ValidateObjectDestination(live, command.DestX, command.DestY);
             ValidateSource(simulation, piece, command, false);
             if (command.Delete)
             {

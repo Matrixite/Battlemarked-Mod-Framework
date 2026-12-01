@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.58-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.59-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,14 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.59 — Remove traps, hazards and editor-placed interactables
+
+**Remove on map** now selects eligible single tile effects on unoccupied tiles as well as enemies and props. Middle-click, inspect the selection, then Confirm deletion. The framework routes the confirmed request through the native simulation's tile-effect removal helper, not damage or manual board mutations. It rejects stacked effects, reserved effects such as Gold and AbilityTelegraph, and definitions with native on-removal actions or gold awards. The normal visual/board cleanup runs; effects occupying an occupied tile cannot be independently selected yet.
+
+Chests and healing fountains placed with this version of the editor are eligible for the native despawner once their piece identity has been observed after a successful placement. The record is session-bound and checks piece ID, type, position and pointer. Campaign-authored interactables, existing older-version placements, and pieces without a current matching placement record remain protected. Place a fresh chest or fountain, wait for the game to finish the action, and use Remove on map. The prop-only Edit objects tool remains unchanged.
+
+Both features are experimental and require a verified local solo board with Developer Mode enabled. Test on a disposable save; native runtime acceptance is pending.
 
 ## v0.6.58 — Native object deletion without damage
 
