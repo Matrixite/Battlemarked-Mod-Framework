@@ -21,8 +21,9 @@ class EnvironmentalPropTests(unittest.TestCase):
         s = self.source()
         self.assertIn("showProps ? props : enemies", s)
         self.assertIn("props.Clear()", s)
-        switch = s[s.index('showProps ? "Props" : "Enemies"'):s.index("if (snapshot == null)", s.index('showProps ? "Props" : "Enemies"'))]
-        for token in ("showProps = !showProps", "selectedEnemy = null", "pending = null", "confirming = false", "ApplyFilter()"):
+        start = s.index('if (Button(115, 15 + 3 * actionWidth')
+        switch = s[start:s.index("if (snapshot == null)", start)]
+        for token in ("else showProps = true", "showProps = false; showTraps = true", "selectedEnemy = null", "pending = null", "confirming = false", "ApplyFilter()"):
             self.assertIn(token, switch)
 
     def test_dispatch_revalidates_both_categories(self):

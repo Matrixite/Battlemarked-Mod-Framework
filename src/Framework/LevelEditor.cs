@@ -19,7 +19,10 @@ internal sealed class LevelEditor
     private Context snapshot;
     private readonly List<Enemy> enemies = new();
     private readonly List<Enemy> props = new();
-    private bool showProps;
+    private readonly List<Enemy> traps = new();
+    private bool showProps, showTraps;
+    private string PlacementKind => showTraps ? "Trap" : showProps ? "Prop" : "Enemy";
+    private string PlacementCategory => showTraps ? "Traps" : showProps ? "Props" : "Enemies";
     private readonly List<Enemy> matches = new();
     private readonly List<Enemy> forms = new();
     private bool showForms, startingFormsView;
@@ -30,6 +33,7 @@ internal sealed class LevelEditor
     private int minX, minY, sizeX, sizeY, startX, startY, enemyPage;
     private int panX, panY;
     private bool refresh, pan, confirming, guiErrorLogged;
+    private string trapCatalogStatus = "Refresh to inspect registered traps/hazards.";
     private string filter = "", status = "Refresh in a disposable local solo campaign.";
     private TileCell selectedTile;
     private Enemy selectedEnemy;
@@ -69,9 +73,14 @@ internal sealed class LevelEditor
     {
         internal readonly UObject Definition;
         internal readonly string Name, Key;
-        internal readonly bool IsMonster, IsProp;
-        internal Enemy(UObject definition, string name, string key, bool isMonster = false, bool isProp = false)
-        { Definition = definition; Name = name; Key = key; IsMonster = isMonster; IsProp = isProp; }
+        internal readonly bool IsMonster, IsProp, IsTrap;
+        internal readonly IntPtr TrapRegistryPointer;
+        internal Enemy(UObject definition, string name, string key, bool isMonster = false, bool isProp = false,
+            bool isTrap = false, IntPtr trapRegistryPointer = default)
+        {
+            Definition = definition; Name = name; Key = key; IsMonster = isMonster; IsProp = isProp;
+            IsTrap = isTrap; TrapRegistryPointer = trapRegistryPointer;
+        }
     }
     private sealed class SpawnCommand
     {
@@ -107,11 +116,12 @@ internal sealed class LevelEditor
         cells = new TileCell[WindowSize, WindowSize];
         selectedTile = null; selectedEnemy = null; menuMonsterKey = null; pending = null;
         pendingRemoval = null; removalTarget = null; mapMode = 0; mapPickRequested = false;
-        enemies.Clear(); props.Clear(); matches.Clear(); forms.Clear();
+        enemies.Clear(); props.Clear(); traps.Clear(); matches.Clear(); forms.Clear();
         pendingForm = null; heroTarget = null; HeroForms.Cancel();
         confirming = refresh = pan = false;
         panX = panY = enemyPage = 0;
-        filter = ""; showProps = false;
+        filter = ""; showProps = showTraps = false;
+        trapCatalogStatus = "Refresh to inspect registered traps/hazards.";
         status = "Refresh in a disposable local solo campaign.";
     }
 
@@ -298,7 +308,7 @@ internal sealed class LevelEditor
         if (full)
         {
             selectedEnemy = null;
-            enemies.Clear(); props.Clear(); matches.Clear(); forms.Clear(); enemyPage = 0;
+            enemies.Clear(); props.Clear(); traps.Clear(); matches.Clear(); forms.Clear(); enemyPage = 0;
             try
             {
                 if (live.Registry == null) throw new InvalidOperationException("Current HUD piece registry unavailable.");
@@ -307,9 +317,21 @@ internal sealed class LevelEditor
             }
             catch (Exception ex)
             {
-                enemies.Clear(); props.Clear(); matches.Clear(); forms.Clear();
+                enemies.Clear(); props.Clear(); traps.Clear(); matches.Clear(); forms.Clear();
                 status = "Tiles ready; " + ex.GetBaseException().Message;
                 log.LogWarning("BMF level editor enemy registry: " + ex.GetBaseException());
+            }
+            // Trap inspection is independent of the piece and tag registries.
+            if (!showForms)
+            {
+                try { ScanTraps(live); }
+                catch (Exception ex)
+                {
+                    traps.Clear(); ApplyFilter();
+                    trapCatalogStatus = "Trap catalogue unavailable: " + ex.GetBaseException().Message;
+                    if (showTraps) status = trapCatalogStatus;
+                    log.LogWarning("BMF level editor traps: " + ex.GetBaseException());
+                }
             }
         }
     }
@@ -435,6 +457,142 @@ internal sealed class LevelEditor
         return team != null && (team.ToString() == "None" || team.ToString() == "EnemyOfPlayers");
     }
 
+    // Resolve the tile-effect registry from the current native board presenter,
+    // not from a global cache or unrelated loaded ScriptableObjects.
+    private static Il2CppObjectBase TrapRegistry(Context context)
+    {
+        if (!HouseRules.TryGetLevelEditorPicker(context, out var handler, out var reason))
+            throw new InvalidOperationException(reason);
+        var presenter = Get(handler, "boardPresenter");
+        var state = Get(presenter, "gameState") as Il2CppObjectBase;
+        if (state == null || state.Pointer != context.State.Pointer)
+            throw new InvalidOperationException("Board presenter changed.");
+        var effects = Get(presenter, "tileEffectPresenters");
+        if (effects == null || effects.GetType().FullName != "Jade.GameView.TileEffectPresenters" ||
+            Get(effects, "gameState") is not Il2CppObjectBase effectState || effectState.Pointer != context.State.Pointer)
+            throw new InvalidOperationException("Current tile-effect presenter unavailable.");
+        var registry = Get(effects, "tileEffectRegistry") as Il2CppObjectBase;
+        if (registry == null || registry.Pointer == IntPtr.Zero || registry.GetType().FullName != "Jade.GameDefinitions.TileEffectRegistry")
+            throw new InvalidOperationException("Current tile-effect registry unavailable.");
+        return registry;
+    }
+
+    private static bool HasNativeType(Il2CppObjectBase value, Type type)
+    {
+        if (value == null || value.Pointer == IntPtr.Zero) return false;
+        return FindCast(type).Invoke(value, null) is Il2CppObjectBase cast && cast.Pointer == value.Pointer;
+    }
+
+    // Only expose effects with direct damage or status-application actions
+    // triggered on touch or tick, not script-only effects. Native conditions,
+    // additional properties and lifespan remain unchanged.
+    private static bool ValidateTrap(Il2CppObjectBase registry, UObject definition, out object id, out string key)
+    {
+        id = null; key = null;
+        var defType = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectDefinition");
+        var idType = ModelType("TileEffectTypeId");
+        if (registry == null || definition == null || !defType.IsInstanceOfType(definition)) return false;
+        id = Call(definition, "get_TileEffectTypeId");
+        if (!idType.IsInstanceOfType(id) || Call(id, "get_Id") is not string name || string.IsNullOrWhiteSpace(name) ||
+            Call(id, "get_Guid") is not string guid || string.IsNullOrWhiteSpace(guid)) return false;
+        if (Require(registry.GetType(), "GetTileEffectDefinition", false, defType, idType).Invoke(registry, new[] { id })
+            is not UObject registered || registered == null || registered != definition) return false;
+        key = name + " | " + guid;
+
+        var touch = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectExecuteActionDefinitionOnTouch");
+        var tick = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectExecuteActionDefinitionOnTick");
+        var damage = Load("GameDefinitions", "Jade.GameDefinitions.DealDamageActionDefinition");
+        var statusEffect = Load("GameDefinitions", "Jade.GameDefinitions.ApplyStatusEffectsActionDefinition");
+        var propertyType = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectDefinition+TileEffectProperty");
+        var properties = Call(definition, "get_TileEffectProperties");
+        if (properties == null) return false;
+        var collectionType = properties.GetType();
+        // Generated native lists use Count; array wrappers use Length.
+        var length = collectionType.GetProperty("Count") ?? collectionType.GetProperty("Length");
+        if (length == null || length.GetIndexParameters().Length != 0)
+            throw new InvalidOperationException("Trap property collection count binding unavailable.");
+        long count = Convert.ToInt64(length.GetValue(properties));
+        if (count == 0) return false;
+        if (count < 0 || count > 128) throw new InvalidOperationException("Trap property count outside supported bounds.");
+        var item = collectionType.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance,
+            null, new[] { typeof(int) }, null) ??
+            collectionType.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance,
+                null, new[] { typeof(long) }, null);
+        if (item == null || item.ReturnType != propertyType || item.IsAbstract || item.ContainsGenericParameters)
+            throw new InvalidOperationException("Trap property collection item binding unavailable.");
+        bool hazard = false;
+        for (int i = 0; i < count; i++)
+        {
+            object index = item.GetParameters()[0].ParameterType == typeof(long) ? (object)(long)i : i;
+            var property = Get(item.Invoke(properties, new[] { index }), "property") as Il2CppObjectBase;
+            if (property == null || property.Pointer == IntPtr.Zero) continue;
+            var trigger = FindCast(touch).Invoke(property, null) as Il2CppObjectBase;
+            if (trigger == null || trigger.Pointer == IntPtr.Zero)
+                trigger = FindCast(tick).Invoke(property, null) as Il2CppObjectBase;
+            if (trigger == null || trigger.Pointer != property.Pointer) continue;
+            var action = Call(trigger, "get_ActionDefinition") as Il2CppObjectBase;
+            if (HasNativeType(action, damage) || HasNativeType(action, statusEffect)) hazard = true;
+        }
+        return hazard;
+    }
+
+    private void ScanTraps(Context context)
+    {
+        traps.Clear();
+        var registry = TrapRegistry(context);
+        var type = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectDefinition");
+        var cast = FindCast(type);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int inspected = 0, skipped = 0;
+        var objects = Resources.FindObjectsOfTypeAll(Il2CppType.From(type));
+        if (objects != null)
+            foreach (var obj in objects)
+            {
+                if (++inspected > ScanLimit) break;
+                if (obj == null) continue;
+                try
+                {
+                    var def = cast.Invoke(obj, null) as UObject;
+                    if (ValidateTrap(registry, def, out _, out string key) && seen.Add(key))
+                        traps.Add(new Enemy(def, def.name ?? key, key, isTrap: true, trapRegistryPointer: registry.Pointer));
+                }
+                catch (Exception ex)
+                {
+                    if (++skipped == 1) log.LogWarning("BMF level editor skipped trap definition: " + ex.GetBaseException().Message);
+                }
+            }
+        traps.Sort(CompareEnemies);
+        ApplyFilter();
+        log.LogInfo("BMF level editor: " + traps.Count + " registered traps/hazards; " + skipped + " unreadable candidates.");
+        trapCatalogStatus = traps.Count + " registered traps/hazards available." +
+            (skipped > 0 ? " | " + skipped + " unreadable." : "") +
+            (inspected > ScanLimit ? " | Scan capped." : "");
+        if (showTraps) status = trapCatalogStatus;
+    }
+
+    // Reject pre-existing effects rather than merge, replace or stack them.
+    // Resolve the verified native (IntPoint2D, out collection) method exactly.
+    private static bool TryGetTileEffectsAt(Context context, object point)
+    {
+        var effectsType = ModelType("TileEffects");
+        var effects = Get(context.Board, "tileEffects");
+        if (!effectsType.IsInstanceOfType(effects))
+            throw new InvalidOperationException("Live tile-effect collection unavailable.");
+        MethodInfo query = null;
+        foreach (var candidate in effectsType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (candidate.Name != "TryGetTileEffectsAt" || candidate.ReturnType != typeof(bool) ||
+                candidate.IsAbstract || candidate.ContainsGenericParameters) continue;
+            var args = candidate.GetParameters();
+            if (args.Length != 2 || args[0].Name != "point" || args[0].ParameterType != ModelType("IntPoint2D") ||
+                args[1].Name != "tileEffects" || !args[1].ParameterType.IsByRef) continue;
+            if (query != null) throw new InvalidOperationException("Ambiguous tile-effect query.");
+            query = candidate;
+        }
+        if (query == null) throw new InvalidOperationException("Native tile-effect query unavailable.");
+        return (bool)query.Invoke(effects, new[] { point, (object)null });
+    }
+
     private static bool ValidateFormDefinition(Context context, UObject config, UObject definition, out object id, out string key, out string formSize) =>
         ValidateFormDefinition(context.Registry, config, definition, false, out id, out key, out formSize);
 
@@ -549,7 +707,7 @@ internal sealed class LevelEditor
     private void ApplyFilter()
     {
         matches.Clear();
-        foreach (var enemy in (showForms ? forms : showProps ? props : enemies))
+        foreach (var enemy in (showForms ? forms : showTraps ? traps : showProps ? props : enemies))
             if (enemy.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) || enemy.Key.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 matches.Add(enemy);
         enemyPage = 0;
@@ -615,8 +773,57 @@ internal sealed class LevelEditor
         return cast;
     }
 
+    private void SpawnTrap(SpawnCommand command)
+    {
+        if (!plugin.VerifiedGame || !showTraps || showForms || !command.Enemy.IsTrap)
+            throw new InvalidOperationException("Trap placement not authorized.");
+        if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason) || !command.Snapshot.SameSession(live))
+            throw new InvalidOperationException("Trap placement rejected: " + reason);
+        if (!HouseRules.TryGetLevelEditorPicker(live, out var handler, out reason))
+            throw new InvalidOperationException(reason);
+        RequireMapIdle(handler);
+        var board = new BoardReader(live);
+        var tile = board.Read(command.Tile.X, command.Tile.Y);
+        var point = board.Point(tile.X, tile.Y);
+        if (!tile.Available || TryGetTileEffectsAt(live, point))
+            throw new InvalidOperationException("Trap needs a free walkable tile without another effect.");
+        var registry = TrapRegistry(live);
+        if (registry.Pointer != command.Enemy.TrapRegistryPointer ||
+            !ValidateTrap(registry, command.Enemy.Definition, out object id, out string key) || key != command.Enemy.Key)
+            throw new InvalidOperationException("Selected trap is no longer registered or eligible.");
+        var roomType = Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom");
+        var requestType = Load("Jade.Messaging", "Jade.Messaging.IRequest");
+        var messageType = Load("Jade.Messaging", "Jade.Messaging.RequestSpawnTileEffect");
+        if (!roomType.IsInstanceOfType(live.Room))
+            throw new InvalidOperationException("Native local trap room unavailable.");
+        var send = Require(roomType, "Send", false, typeof(void), requestType);
+        var message = Constructor(messageType, ModelType("IntPoint2D"), ModelType("TileEffectTypeId")).Invoke(new[] { point, id });
+        var request = CheckedRequest(message, messageType, requestType);
+        if (Call(live.Room, "get_HasRequestsInQueue") is not bool busy || busy)
+            throw new InvalidOperationException("Local room busy; retry manually.");
+        if (!HouseRules.TryGetLevelEditorContext(out var final, out reason) || !live.SameSession(final) ||
+            TrapRegistry(final).Pointer != registry.Pointer)
+            throw new InvalidOperationException("Session changed before trap dispatch: " + reason);
+        send.Invoke(live.Room, new[] { request });
+        log.LogInfo("BMF level editor trap request submitted: " + command.Enemy.Name + " at " + tile.X + "," + tile.Y);
+        selectedTile = null; confirming = false;
+        if (mapMode == 1)
+        {
+            snapshot = live;
+            status = "Trap request submitted. Check the game; middle-click another tile.";
+        }
+        else
+        {
+            selectedEnemy = null;
+            cells = new TileCell[WindowSize, WindowSize]; snapshot = null;
+            status = "Trap request submitted. Check the game, then Refresh.";
+        }
+    }
+
     private void Spawn(SpawnCommand command)
     {
+        if (command.Enemy.IsTrap) { SpawnTrap(command); return; }
+        if (showTraps) throw new InvalidOperationException("Placement category changed.");
         if (!plugin.VerifiedGame) throw new InvalidOperationException("Spawn rejected: unverified build.");
         if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason))
             throw new InvalidOperationException("Spawn rejected: " + reason);
@@ -744,8 +951,9 @@ internal sealed class LevelEditor
             if (!tile.Exists) throw new InvalidOperationException("No live tile at that point.");
             if (mapMode == 1)
             {
-                if (!tile.Available || !reader.CanSpawnPieceOnPosition(reader.Point(tile.X, tile.Y)))
-                    throw new InvalidOperationException("That tile is occupied or blocked.");
+                if (!tile.Available || (showTraps ? TryGetTileEffectsAt(live, reader.Point(tile.X, tile.Y)) :
+                    !reader.CanSpawnPieceOnPosition(reader.Point(tile.X, tile.Y))))
+                    throw new InvalidOperationException(showTraps ? "Trap needs a free tile without another effect." : "That tile is occupied or blocked.");
                 selectedTile = tile;
                 status = "Selected (" + tile.X + "," + tile.Y + "). Confirm placement.";
             }
@@ -948,11 +1156,11 @@ internal sealed class LevelEditor
             float width = Math.Min(610f, Screen.width - 24f);
             float x = (Screen.width - width) * 0.5f, y = 10f;
             var panel = new Rect(x, y, width, 152f);
-            GUI.Box(panel, mapMode == 1 ? (showProps ? "BMF | Place prop on game map" : "BMF | Place enemy on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : "BMF | Remove piece from game map");
+            GUI.Box(panel, mapMode == 1 ? ("BMF | Place " + PlacementKind.ToLowerInvariant() + " on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : "BMF | Remove piece from game map");
             bool formWaiting = mapMode == 3 && HeroForms.Waiting;
             bool ready = !mapPickRequested && pending == null && pendingRemoval == null && pendingForm == null && !formWaiting;
             GUI.Label(new Rect(x + 12, y + 23, width - 24, 22), mapMode == 1 ?
-                (showProps ? "Prop: " : "Enemy: ") + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : "Enemies and destructible props only. Normal death effects apply.");
+                PlacementKind + ": " + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : "Enemies and destructible props only. Normal death effects apply.");
             GUI.Label(new Rect(x + 12, y + 45, width - 24, 22), selectedTile == null ?
                 "Middle-click a tile/piece on the 3D game board." : "Selected tile (" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             float half = (width - 30) * 0.5f;
@@ -1012,19 +1220,22 @@ internal sealed class LevelEditor
             {
                 if (snapshot != null && selectedEnemy != null && !refresh && !pan)
                 { BeginMapTool(1); return; }
-                status = "Refresh and select an " + (showProps ? "environmental prop" : "enemy") + " first.";
+                status = "Refresh and select a " + PlacementKind.ToLowerInvariant() + " first.";
             }
             if (Button(115, 15 + 2 * actionWidth, actionWidth - 3, "Remove on map"))
             {
                 if (snapshot != null && !refresh && !pan) { BeginMapTool(2); return; }
                 status = "Refresh the current solo board first.";
             }
-            if (Button(115, 15 + 3 * actionWidth, actionWidth - 3, showProps ? "Props" : "Enemies"))
+            if (Button(115, 15 + 3 * actionWidth, actionWidth - 3, PlacementCategory))
             {
-                showProps = !showProps;
+                if (showTraps) { showTraps = false; showProps = false; }
+                else if (showProps) { showProps = false; showTraps = true; }
+                else showProps = true;
                 selectedEnemy = null; selectedTile = null; pending = null; confirming = false;
                 ApplyFilter();
-                status = showProps ? props.Count + " destructible props available." : enemies.Count + " enemies available.";
+                status = showTraps ? trapCatalogStatus :
+                    showProps ? props.Count + " destructible props available." : enemies.Count + " enemies available.";
             }
             if (snapshot == null)
             {
@@ -1063,16 +1274,17 @@ internal sealed class LevelEditor
             if (GUI.Button(new Rect(rx + right - 34, y + footer - 25, 34, 24), ">")) enemyPage = Math.Min(pages - 1, enemyPage + 1);
             Label(footer - 2, selectedTile == null ? "Board " + sizeX + "x" + sizeY + " | origin (" + startX + "," + startY + ") | . free # blocked P piece" :
                 "(" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
-            Label(footer + 20, (showProps ? "Prop: " : "Enemy: ") + (selectedEnemy?.Name ?? (showProps ? "select registered 1x1 destructible prop" : "select registered 1x1 enemy from list")));
+            Label(footer + 20, PlacementKind + ": " + (selectedEnemy?.Name ??
+                (showTraps ? "select registered native trap/hazard" : showProps ? "select registered 1x1 destructible prop" : "select registered 1x1 enemy from list")));
             if (selectedTile?.Available == true && selectedEnemy != null && !refresh && !pan && pending == null)
             {
-                if (Button(footer + 42, 15, inner, confirming ? (showProps ? "Confirm prop spawn (local solo)" : "Confirm enemy spawn (local solo)") : (showProps ? "Place selected prop" : "Place selected enemy")))
+                if (Button(footer + 42, 15, inner, confirming ? (showTraps ? "Confirm trap spawn (local solo)" : showProps ? "Confirm prop spawn (local solo)" : "Confirm enemy spawn (local solo)") : (showTraps ? "Place selected trap" : showProps ? "Place selected prop" : "Place selected enemy")))
                 {
                     if (confirming) { pending = new SpawnCommand(snapshot, selectedTile, selectedEnemy); confirming = false; }
                     else confirming = true;
                 }
             }
-            else Label(footer + 42, showProps ? "Select a free tile and eligible prop." : "Select a free tile and eligible enemy.");
+            else Label(footer + 42, "Select a free tile and eligible " + PlacementKind.ToLowerInvariant() + ".");
             Label(height - 27, status);
         }
         catch (Exception ex)

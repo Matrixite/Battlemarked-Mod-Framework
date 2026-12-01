@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.52-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.53-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.53 — Advanced Level Editor: traps and hazards
+
+Second increment toward v0.7.0. In a disposable local solo campaign, open F10 > Level Editor with Developer mode enabled and House Rules running. Press Refresh with the board loaded. Click the category button to cycle Enemies → Props → Traps → Enemies. Select a registered trap/hazard, press Place on map, middle-click a free walkable tile without an existing tile effect and confirm. The grid placement option is also available. The native request `RequestSpawnTileEffect(IntPoint2D, TileEffectTypeId)` creates the live game effect; it keeps native trigger conditions, durations, visuals and damage/status behavior.
+
+This initial experimental catalogue uses only the current board presenter's registered tile effects that have a native touch or tick action directly dealing damage or applying a status effect. The catalogue can include beneficial status effects and does not guarantee that every campaign trap is represented; if the catalogue is unavailable, wait for the board to finish loading, then Refresh. Persistent/scripted encounters, composite actions, custom hazards and removing tile effects are not implemented. Normal enemy and prop placement/removal are unchanged. Back up saves and test on a disposable local solo board; native effect lifetime and results are not an undo operation.
 
 ## v0.6.52 — Advanced Level Editor: environmental props
 

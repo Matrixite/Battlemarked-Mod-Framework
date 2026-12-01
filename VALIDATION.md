@@ -1,4 +1,10 @@
-# v0.6.52-alpha validation
+# v0.6.53-alpha validation
+
+## v0.6.53 traps and hazards
+
+The user confirmed v0.6.52 environmental props work. On the verified game's supplied v39 metadata, `Jade.Messaging.RequestSpawnTileEffect` has the public constructor `(IntPoint2D tilePosition, TileEffectTypeId tileEffectType)` (0x06000430). The native `TileEffectRegistry.GetTileEffectDefinition(TileEffectTypeId)` is 0x060014F1, and `Jade.GameModel.TileEffects.TryGetTileEffectsAt` is 0x0600057C. BoardInteractionHandlerNonVR's boardPresenter is the current BoardPresenterCommon, which holds TileEffectPresenters bound to gameState and its tileEffectRegistry. Native tile definitions expose TileEffectProperties, including native on-touch/on-tick actions. The editor checks the live registry identity, stored definition key, free walkable tile, no existing effect, idle local room, verified build and session before sending a single checked native IRequest. Trap catalogue failures do not suppress the enemy/prop lists. Placement uses a separate request and does not require piece-spawn eligibility.
+
+All 111 development source-contract checks and 13 release checks pass. They cover selection isolation, native bindings and dispatch safeguards. The new checks failed against v0.6.52 before implementation. Windows compilation and in-game behavior remain pending. In a disposable local solo campaign: confirm Traps shows registered hazards; place a listed effect via map and grid; check the effect appears and native touch/tick logic runs; verify occupied/blocked/already affected tiles reject placement; switch categories and change scene to confirm selection/registry invalidation; verify enemies and props still work and multiplayer is refused. Trap removal is not supported by the piece-removal tool. Supply BepInEx log if a catalogue is empty or a request fails.
 
 ## v0.6.52 environmental props
 
