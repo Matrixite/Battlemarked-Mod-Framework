@@ -26,5 +26,14 @@ class InstallerDiagnosticsTests(unittest.TestCase):
         self.assertIn("--disable-build-servers", script)
         self.assertIn("-p:UseSharedCompilation=false", script)
 
+    def test_automatic_update_does_not_build_optional_example(self):
+        script = (ROOT / "scripts" / "Build-Install.ps1").read_text()
+        projects = script[script.index("$projects = @("):script.index("$buildLogRoot =")]
+        self.assertIn("if ($IncludeExample -or ($Install -and !$ExpectedVersion -and", projects)
+        self.assertIn("Automatic update: existing Example DLL will be retained", projects)
+        worker = (ROOT / "src/Framework/UpdateWorker.ps1").read_text()
+        self.assertIn("-ExpectedVersion $Version -Install -Confirm:$false", worker)
+        self.assertNotIn("-IncludeExample", worker)
+
 if __name__ == "__main__":
     unittest.main()

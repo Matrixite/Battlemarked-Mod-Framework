@@ -1,4 +1,8 @@
-# v0.6.61-alpha validation
+# v0.6.62-alpha validation
+
+## v0.6.62 automatic update interruption
+
+The supplied v0.6.61 build-details and installer transcript (2026-12-01 20:32) show the framework built successfully with zero warnings/errors and dotnet exit code 0. Both logs stop immediately after the optional Example project build begins, without an error or completion footer. The root cause of the interruption is not established. Automatic updates already pass ExpectedVersion and no IncludeExample; use that existing contract to skip rebuilding an installed optional example, preserve its DLL and still install the core with its usual version, checksum, backup and rollback checks. The manual installation behavior is unchanged. The scene logger API and GUID are unchanged; its older dependency is a minimum version. The installer source regression fails on the previous build selection and passes on this change. All 127 development and 14 release checks pass. The actual Windows install must be confirmed by the user.
 
 ## v0.6.61 no-damage removal protection correction
 

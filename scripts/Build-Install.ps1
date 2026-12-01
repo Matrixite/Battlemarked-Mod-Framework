@@ -165,9 +165,14 @@ if ($CheckOnly) {
 }
 if ($Install) { Assert-GameClosed; Assert-UpdateIsNewer }
 $projects = @(@{Project='src/Framework/Battlemarked.ModFramework.csproj'; Dll=$names[0]})
-# Keep an already-installed example in sync.
-if ($IncludeExample -or ($Install -and (Test-Path -LiteralPath (Join-Path $dest $names[1]) -PathType Leaf))) {
+# Automatic updates build the framework only. An already-installed example
+# is optional and compatible with a newer framework API; retain its DLL.
+# Manual installs still honor -IncludeExample and refresh existing examples.
+if ($IncludeExample -or ($Install -and !$ExpectedVersion -and (Test-Path -LiteralPath (Join-Path $dest $names[1]) -PathType Leaf))) {
     $projects += @{Project='src/Example/Battlemarked.Example.csproj'; Dll=$names[1]}
+}
+elseif ($ExpectedVersion -and (Test-Path -LiteralPath (Join-Path $dest $names[1]) -PathType Leaf)) {
+    Write-Host 'Automatic update: existing Example DLL will be retained (optional project not built).'
 }
 # A PowerShell transcript does not reliably capture stdout/stderr from native
 # executables. Redirect both native streams to files, and copy their contents

@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.61-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.62-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,10 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.62 — Automatic updater builds framework only
+
+The v0.6.61 diagnostics confirm the framework compiled successfully (zero errors/warnings), but both logs ended when the optional Example project began building. Automatic updates now build and transactionally install only the framework. An installed Example scene logger is retained rather than rebuilt during the update; manual installation with IncludeExample can still update it. Existing backups, configuration, third-party plugins and saves are preserved. The v0.6.61 gameplay changes are unchanged.
 
 ## v0.6.61 — Remove hazards with native removal actions and existing interactables
 
@@ -329,7 +333,7 @@ Install this version once using `Install-BMF.cmd`. From then on, open **F10 > Up
 - **Automatic update checks** are on by default: a nonblocking check at startup and every six hours, or click Check for updates now.
 - **Download and install when game closes** downloads a pinned snapshot from the public `Matrixite/Battlemarked-Mod-Framework` repository, checks the manifest/version and safe archive paths, and schedules a separate Windows worker. No plugin DLL is replaced while the game is running. Keep the game open until the status says queued, exit normally, then wait for the installer to finish before relaunching.
 - **Automatic installation** is off by default. Enable it to download and queue newer versions without another click. Cancel a queued update before exiting if you change your mind. Disabling automatic checks does not cancel a worker already queued. A cancelled/failed scheduled worker for the same pinned commit is not automatically repeated; use a manual check and install to retry.
-- The updater builds the source locally with the existing .NET SDK and BepInEx/interop assemblies. It uses the backup-and-rollback installer, checks the expected version and refuses an automatic downgrade before copying, and keeps existing config, health baselines, third-party plugins and game saves. It also updates an already-installed example DLL. It does not launch or forcibly close the game.
+- The updater builds the source locally with the existing .NET SDK and BepInEx/interop assemblies. It uses the backup-and-rollback installer, checks the expected version and refuses an automatic downgrade before copying, and keeps existing config, health baselines, third-party plugins and game saves. Automatic updates retain an already-installed example DLL without rebuilding it; manual installation can refresh the example. It does not launch or forcibly close the game.
 - See `BepInEx/BMF-Updates/last-update.txt` and `update-install.log` for the last worker outcome. Backups remain in `BepInEx/BMF-Backups/`; staged source is retained for troubleshooting. If necessary, run `Restore-BMF.cmd` from a manually extracted source archive with the game closed (DLL rollback only).
 - Security model: the fixed public repository is the trusted source of executable code. HTTPS, pinned commit IDs, strict version comparison, no redirects, bounded downloads and archive path validation are used. No GitHub password, token or separate binary signing key is required. This is not a signed binary release mechanism: protect the GitHub account and keep main releasable. No credentials or gameplay data are sent by the updater.
 - **Publishing future updates:** bump the numeric version in `bmf-update.json`, `Directory.Build.props`, `src/Framework/Api.cs` and `src/Example/ExamplePlugin.cs` together; keep the installer and worker contract compatible. The updater checks main's pinned commit and only offers strictly newer versions. Changes without a version bump do not update clients already on that version.
@@ -564,7 +568,7 @@ The local v0.2.0 build reported nine CS0656 errors involving NullableAttribute a
 
 ### Uninstall
 
-Close the game and remove only `BepInEx/plugins/BattlemarkedModFramework/Battlemarked.ModFramework.dll` and `Battlemarked.Example.dll` if present, as well as any other plugins that require BMF. Backups are `.bak` files and do not load. To remove BepInEx itself, follow the loader's own uninstall guide; never delete original game files. Settings and reports may be kept or removed separately. An existing example DLL is rebuilt with the framework during installation. Uninstall it separately if unwanted.
+Close the game and remove only `BepInEx/plugins/BattlemarkedModFramework/Battlemarked.ModFramework.dll` and `Battlemarked.Example.dll` if present, as well as any other plugins that require BMF. Backups are `.bak` files and do not load. To remove BepInEx itself, follow the loader's own uninstall guide; never delete original game files. Settings and reports may be kept or removed separately. An existing example DLL is rebuilt on manual installation, but is retained during automatic updates. Uninstall it separately if unwanted.
 
 ## Discover game-specific methods
 
