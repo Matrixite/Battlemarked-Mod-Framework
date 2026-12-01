@@ -1,4 +1,10 @@
-# v0.6.54-alpha validation
+# v0.6.55-alpha validation
+
+## v0.6.55 chest and healing fountain placement
+
+The user's v0.6.54 log confirms 32 registered trap/hazard candidates and nine native trap requests submitted. New work is restricted to the supplied verified GameAssembly SHA-256 and v39 metadata. Native POIType includes Chest and HealingFountain; LevelScenarioStepDefinition holds defaultPOISceneElementsPrefab, poiDefinitions and levelPoisDefinition. CampaignRegistry.TryGetScenarioStepDefinition (0x060017CC), InteractionRegistry.GetInteractionDefinition (0x06000A3F), PieceDefinition.get_Interactions (0x06000F4A) and LootTableTypeHelper.GetDefaultLootTableTypeId (0x06000E9C) identify the current level's registered pieces, ordinary use interactions and authored loot. Native POISpawner's iterator (0x0600158A) supplies isPOI=true, Team.None and a native loot override to SpawnData. BMF uses the normal guarded local RequestSpawnPiece route, with explicit POI flag and native LootTableId; it does not invoke POISpawner or mutate interaction state manually. Optional marker placement depends on the exposed wrapper signature. Reject unregistered, scripted, creature, downable, player-controlled and larger-than-1x1 candidates.
+
+Three new source-contract checks fail against v0.6.54 and pass after implementation. All 117 development source checks and 13 release checks pass. Windows compilation and gameplay remain unverified. On a disposable local solo board, verify Interactables shows registered chest and fountain candidates, select each, place via map and grid, and verify the native interaction, chest loot and healing (including use limits). Confirm blocked/occupied/effect tiles reject placement, category changes and scene transitions discard selection, and protected POIs cannot be removed via damage. Verify enemy, prop, trap and hero form tools remain available. Look for BMF level editor chest/fountain catalogue counts and POI request submitted diagnostics. If the catalogue is empty or native interactions fail, supply the BepInEx log.
 
 ## v0.6.54 expanded trap catalogue
 

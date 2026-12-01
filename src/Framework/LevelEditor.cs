@@ -20,9 +20,10 @@ internal sealed class LevelEditor
     private readonly List<Enemy> enemies = new();
     private readonly List<Enemy> props = new();
     private readonly List<Enemy> traps = new();
-    private bool showProps, showTraps;
-    private string PlacementKind => showTraps ? "Trap" : showProps ? "Prop" : "Enemy";
-    private string PlacementCategory => showTraps ? "Traps" : showProps ? "Props" : "Enemies";
+    private readonly List<Enemy> pois = new();
+    private bool showProps, showTraps, showPois;
+    private string PlacementKind => showPois ? "Interactable" : showTraps ? "Trap" : showProps ? "Prop" : "Enemy";
+    private string PlacementCategory => showPois ? "Interactables" : showTraps ? "Traps" : showProps ? "Props" : "Enemies";
     private readonly List<Enemy> matches = new();
     private readonly List<Enemy> forms = new();
     private bool showForms, startingFormsView;
@@ -33,6 +34,7 @@ internal sealed class LevelEditor
     private int minX, minY, sizeX, sizeY, startX, startY, enemyPage;
     private int panX, panY;
     private bool refresh, pan, confirming, guiErrorLogged;
+    private string poiCatalogStatus = "Refresh to inspect registered chests/fountains.";
     private string trapCatalogStatus = "Refresh to inspect registered traps/hazards.";
     private string filter = "", status = "Refresh in a disposable local solo campaign.";
     private TileCell selectedTile;
@@ -74,12 +76,15 @@ internal sealed class LevelEditor
         internal readonly UObject Definition;
         internal readonly string Name, Key;
         internal readonly bool IsMonster, IsProp, IsTrap;
-        internal readonly IntPtr TrapRegistryPointer;
+        internal readonly IntPtr TrapRegistryPointer, PoiStepPointer, PoiInteractionRegistryPointer;
+        internal readonly object PoiLoot;
+        internal bool IsPoi => PoiStepPointer != IntPtr.Zero;
         internal Enemy(UObject definition, string name, string key, bool isMonster = false, bool isProp = false,
-            bool isTrap = false, IntPtr trapRegistryPointer = default)
+            bool isTrap = false, IntPtr trapRegistryPointer = default, IntPtr poiStepPointer = default, object poiLoot = null, IntPtr poiInteractionRegistryPointer = default)
         {
             Definition = definition; Name = name; Key = key; IsMonster = isMonster; IsProp = isProp;
             IsTrap = isTrap; TrapRegistryPointer = trapRegistryPointer;
+            PoiStepPointer = poiStepPointer; PoiLoot = poiLoot; PoiInteractionRegistryPointer = poiInteractionRegistryPointer;
         }
     }
     private sealed class SpawnCommand
@@ -116,11 +121,12 @@ internal sealed class LevelEditor
         cells = new TileCell[WindowSize, WindowSize];
         selectedTile = null; selectedEnemy = null; menuMonsterKey = null; pending = null;
         pendingRemoval = null; removalTarget = null; mapMode = 0; mapPickRequested = false;
-        enemies.Clear(); props.Clear(); traps.Clear(); matches.Clear(); forms.Clear();
+        enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); matches.Clear(); forms.Clear();
         pendingForm = null; heroTarget = null; HeroForms.Cancel();
         confirming = refresh = pan = false;
         panX = panY = enemyPage = 0;
-        filter = ""; showProps = showTraps = false;
+        filter = ""; showProps = showTraps = showPois = false;
+        poiCatalogStatus = "Refresh to inspect registered chests/fountains.";
         trapCatalogStatus = "Refresh to inspect registered traps/hazards.";
         status = "Refresh in a disposable local solo campaign.";
     }
@@ -308,7 +314,7 @@ internal sealed class LevelEditor
         if (full)
         {
             selectedEnemy = null;
-            enemies.Clear(); props.Clear(); traps.Clear(); matches.Clear(); forms.Clear(); enemyPage = 0;
+            enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); matches.Clear(); forms.Clear(); enemyPage = 0;
             try
             {
                 if (live.Registry == null) throw new InvalidOperationException("Current HUD piece registry unavailable.");
@@ -317,7 +323,7 @@ internal sealed class LevelEditor
             }
             catch (Exception ex)
             {
-                enemies.Clear(); props.Clear(); traps.Clear(); matches.Clear(); forms.Clear();
+                enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); matches.Clear(); forms.Clear();
                 status = "Tiles ready; " + ex.GetBaseException().Message;
                 log.LogWarning("BMF level editor enemy registry: " + ex.GetBaseException());
             }
@@ -331,6 +337,14 @@ internal sealed class LevelEditor
                     trapCatalogStatus = "Trap catalogue unavailable: " + ex.GetBaseException().Message;
                     if (showTraps) status = trapCatalogStatus;
                     log.LogWarning("BMF level editor traps: " + ex.GetBaseException());
+                }
+                try { ScanPois(live); }
+                catch (Exception ex)
+                {
+                    pois.Clear(); ApplyFilter();
+                    poiCatalogStatus = "Interactable catalogue unavailable: " + ex.GetBaseException().Message;
+                    if (showPois) status = poiCatalogStatus;
+                    log.LogWarning("BMF level editor interactables: " + ex.GetBaseException());
                 }
             }
         }
@@ -581,6 +595,222 @@ internal sealed class LevelEditor
         return labels.Count > 0;
     }
 
+    private static Type PoiType(string name) => Load("GameDefinitions", "Jade.GameDefinitions." + name);
+    private static Type CampaignType(string name) => PoiType("Campaign." + name);
+
+    private static UObject PoiStep(Context context, out Il2CppObjectBase interactions)
+    {
+        interactions = null;
+        if (!HouseRules.TryGetLevelEditorPicker(context, out var handler, out var reason))
+            throw new InvalidOperationException(reason);
+        var presenter = Get(handler, "boardPresenter");
+        if (Get(presenter, "gameState") is not Il2CppObjectBase state || state.Pointer != context.State.Pointer)
+            throw new InvalidOperationException("Board presenter changed.");
+        var campaign = Get(presenter, "campaignRegistry");
+        var campaignType = CampaignType("CampaignRegistry");
+        var baseStep = CampaignType("ScenarioStepDefinition");
+        var levelType = CampaignType("LevelScenarioStepDefinition");
+        var selectionType = ModelType("GameState+ScenarioSelectionData");
+        var selection = Get(context.State, "scenarioSelection");
+        if (!campaignType.IsInstanceOfType(campaign) || !selectionType.IsInstanceOfType(selection))
+            throw new InvalidOperationException("Current scenario selection unavailable.");
+        var args = new[] { selection, (object)null };
+        if (Require(campaignType, "TryGetScenarioStepDefinition", false, typeof(bool),
+            selectionType, baseStep.MakeByRefType()).Invoke(campaign, args) is not bool found || !found ||
+            args[1] is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero ||
+            FindCast(levelType).Invoke(native, null) is not UObject step || step == null || step.Pointer != native.Pointer)
+            throw new InvalidOperationException("Current level scenario definition unavailable.");
+        if (Get(step, "isTutorialLevel") is not bool tutorial || tutorial)
+            throw new InvalidOperationException("Interactable placement is unavailable in tutorial levels.");
+        interactions = Get(presenter, "interactionRegistry") as Il2CppObjectBase;
+        if (interactions == null || interactions.Pointer == IntPtr.Zero ||
+            !PoiType("InteractionRegistry").IsInstanceOfType(interactions))
+            throw new InvalidOperationException("Current interaction registry unavailable.");
+        return step;
+    }
+
+    // Both the piece and every attached interaction must resolve to their
+    // current native registry definitions. Only ordinary native use actions
+    // are eligible; never add encounters, exits or synthetic interactions.
+    private static bool ValidatePoi(Context context, UObject config, Il2CppObjectBase interactions,
+        UObject definition, out string key)
+    {
+        key = null;
+        var defType = PoiType("PieceDefinition");
+        var idType = ModelType("PieceTypeId");
+        if (context.Registry == null || config == null || definition == null ||
+            !defType.IsInstanceOfType(definition)) return false;
+        var id = Call(definition, "get_PieceTypeId");
+        if (!idType.IsInstanceOfType(id) || Call(id, "get_Id") is not string name || string.IsNullOrWhiteSpace(name) ||
+            Call(id, "get_Guid") is not string guid || string.IsNullOrWhiteSpace(guid)) return false;
+        if (Call(definition, "get_PlayerControllable") is not bool player || player ||
+            Call(definition, "get_IsDownable") is not bool downable || downable) return false;
+        var registry = context.Registry;
+        if (registry.GetType().FullName != "Jade.GameDefinitions.PieceRegistry" ||
+            Require(registry.GetType(), "GetPieceDefinition", false, defType, idType).Invoke(registry, new[] { id })
+            is not UObject registered || registered == null || registered != definition) return false;
+        var qualitiesType = PoiType("PieceQualities");
+        var qualities = Constructor(qualitiesType, defType, ConfigType()).Invoke(new object[] { definition, config });
+        if (Get(qualities, "isCreature") is not bool creature || creature ||
+            Get(qualities, "isNPC") is not bool npc || npc) return false;
+        var footprint = HeroForms.FormFootprint(definition, 0f);
+        if ((int)Get(footprint, "x") != 1 || (int)Get(footprint, "y") != 1) return false;
+
+        var interactionType = PoiType("InteractionDefinition");
+        var interactionIdType = ModelType("InteractionId");
+        var single = PoiType("SingleUseInteractionDefinition");
+        var multiple = PoiType("MultipleUseInteractionDefinition");
+        var list = Call(definition, "get_Interactions");
+        var (count, item) = NativeIndexedCollection(list, interactionType, 128);
+        if (count == 0) return false;
+        for (int i = 0; i < count; i++)
+        {
+            if (NativeIndexedItem(list, item, i) is not UObject interaction || interaction == null) return false;
+            var interactionId = Call(interaction, "get_InteractionId");
+            if (!interactionIdType.IsInstanceOfType(interactionId) ||
+                Require(PoiType("InteractionRegistry"), "GetInteractionDefinition", false, interactionType, interactionIdType)
+                    .Invoke(interactions, new[] { interactionId }) is not UObject registeredInteraction ||
+                registeredInteraction == null || registeredInteraction != interaction) return false;
+            object action;
+            if (FindCast(single).Invoke(interaction, null) is Il2CppObjectBase one && one.Pointer == interaction.Pointer)
+                action = Call(one, "get_ActionDefinitionToExecute");
+            else if (FindCast(multiple).Invoke(interaction, null) is Il2CppObjectBase many && many.Pointer == interaction.Pointer)
+                action = Call(many, "get_ActionOnUse");
+            else return false;
+            if (action == null || Call(action, "get_ActionDefinition") is not UObject nativeAction || nativeAction == null) return false;
+        }
+        key = name + " | " + guid;
+        return true;
+    }
+
+    private static object PoiLootId(object loot)
+    {
+        var idType = ModelType("LootTableId");
+        if (loot != null && (!(loot is UObject asset) || asset != null))
+        {
+            var lootType = PoiType("LootTableType");
+            if (!lootType.IsInstanceOfType(loot)) throw new InvalidOperationException("Unexpected native POI loot type.");
+            var id = Require(PoiType("LootTableTypeHelper"), "GetDefaultLootTableTypeId", true, idType, lootType)
+                .Invoke(null, new[] { loot });
+            if (idType.IsInstanceOfType(id)) return id;
+        }
+        return Require(idType, "get_NoOverride", true, idType).Invoke(null, null);
+    }
+
+    private List<Enemy> ReadPoiCatalog(Context context)
+    {
+        var step = PoiStep(context, out var interactions);
+        var config = ResolveConfig(context);
+        var results = new List<Enemy>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int unreadable = 0;
+        var inspectedMappings = new HashSet<(IntPtr, string, string)>();
+        var mappingType = PoiType("POISceneElementsPrefabs");
+        var elementType = PoiType("POISceneElement");
+        var poiType = ModelType("POIType");
+
+        void Inspect(object mapping, object loot)
+        {
+            if (mapping == null || (mapping is UObject asset && asset == null)) return;
+            if (!mappingType.IsInstanceOfType(mapping) || mapping is not UObject mappingObject || mappingObject.Pointer == IntPtr.Zero)
+                throw new InvalidOperationException("Unexpected POI mapping type.");
+            var lootId = PoiLootId(loot);
+            if (lootId == null || Call(lootId, "get_Id") is not string lootName)
+                throw new InvalidOperationException("Native POI loot identity unavailable.");
+            // Native sentinel IDs may have a null GUID. The sentinel is still
+            // obtained from the native getter, never constructed by the editor.
+            string lootGuid = Call(lootId, "get_Guid") as string ?? "";
+            if (inspectedMappings.Count >= 128 || !inspectedMappings.Add((mappingObject.Pointer, lootName, lootGuid))) return;
+            var elements = Get(mapping, "elements");
+            var (count, item) = NativeIndexedCollection(elements, elementType, 128);
+            for (int i = 0; i < count; i++)
+            {
+                try
+                {
+                    var element = NativeIndexedItem(elements, item, i);
+                    var kind = Get(element, "type");
+                    if (kind == null || kind.GetType() != poiType || !poiType.IsEnum) continue;
+                    string kindName = kind.ToString();
+                    if (kindName != "Chest" && kindName != "HealingFountain") continue;
+                    if (Get(element, "pieceDefinition") is not UObject def || !ValidatePoi(context, config, interactions, def, out string key))
+                        continue;
+                    string label = kindName == "Chest" ? "Treasure chest" : "Healing fountain";
+                    // A fountain does not need chest-specific loot variants.
+                    var entryLoot = kindName == "Chest" ? lootId : PoiLootId(null);
+                    string lootKey = kindName == "Chest" ? lootName + " | " + lootGuid : "default";
+                    key = kindName + " | " + key + " | " + lootKey;
+                    if (seen.Add(key))
+                        results.Add(new Enemy(def, label + " - " + (def.name ?? key) +
+                            (kindName == "Chest" && loot != null && (!(loot is UObject lootAsset) || lootAsset != null) ? " [" + lootName + "]" : ""), key,
+                            poiStepPointer: step.Pointer, poiLoot: entryLoot, poiInteractionRegistryPointer: interactions.Pointer));
+                }
+                catch (Exception ex)
+                {
+                    if (++unreadable <= 5) log.LogWarning("BMF level editor skipped POI: " + ex.GetBaseException().Message);
+                }
+            }
+        }
+
+        void InspectSafely(object mapping, object loot)
+        {
+            try { Inspect(mapping, loot); }
+            catch (Exception ex)
+            {
+                if (++unreadable <= 5) log.LogWarning("BMF level editor skipped POI mapping: " + ex.GetBaseException().Message);
+            }
+        }
+
+        var defaultMapping = Get(step, "defaultPOISceneElementsPrefab");
+        InspectSafely(defaultMapping, null);
+        void InspectDefinitions(object definitions)
+        {
+            try
+            {
+                var (count, item) = NativeIndexedCollection(definitions, PoiType("POIDefinition"), ScanLimit);
+                for (int i = 0; i < count; i++)
+                {
+                    try
+                    {
+                        var definition = NativeIndexedItem(definitions, item, i);
+                        if (definition == null || (definition is UObject asset && asset == null)) continue;
+                        var possible = Get(definition, "possiblePOITypes");
+                        var general = ModelType("GeneralPOIType");
+                        if (possible == null || possible.GetType() != general || !general.IsEnum) continue;
+                        long mask = Convert.ToInt64(Enum.Parse(general, "General1x1POI"));
+                        if ((Convert.ToInt64(possible) & mask) == 0) continue;
+                        var mapping = Get(definition, "sceneElementsPrefabs");
+                        if (mapping == null || (mapping is UObject mappingAsset && mappingAsset == null)) mapping = defaultMapping;
+                        InspectSafely(mapping, Get(definition, "lootTable"));
+                    }
+                    catch (Exception ex)
+                    {
+                        if (++unreadable <= 5) log.LogWarning("BMF level editor skipped authored POI: " + ex.GetBaseException().Message);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (++unreadable <= 5) log.LogWarning("BMF level editor POI definition list unavailable: " + ex.GetBaseException().Message);
+            }
+        }
+        InspectDefinitions(Get(step, "poiDefinitions"));
+        var levelPois = Get(step, "levelPoisDefinition");
+        if (levelPois is UObject levelAsset && levelAsset != null)
+            InspectDefinitions(Get(levelPois, "poiDefinitions"));
+        results.Sort(CompareEnemies);
+        log.LogInfo("BMF level editor: " + results.Count + " registered chests/fountains; " + unreadable + " unreadable mappings or entries.");
+        return results;
+    }
+
+    private void ScanPois(Context context)
+    {
+        pois.Clear();
+        pois.AddRange(ReadPoiCatalog(context));
+        ApplyFilter();
+        poiCatalogStatus = pois.Count + " registered interactables available.";
+        if (showPois) status = poiCatalogStatus;
+    }
+
     private void ScanTraps(Context context)
     {
         traps.Clear();
@@ -801,7 +1031,7 @@ internal sealed class LevelEditor
     private void ApplyFilter()
     {
         matches.Clear();
-        foreach (var enemy in (showForms ? forms : showTraps ? traps : showProps ? props : enemies))
+        foreach (var enemy in (showForms ? forms : showPois ? pois : showTraps ? traps : showProps ? props : enemies))
             if (enemy.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) || enemy.Key.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 matches.Add(enemy);
         enemyPage = 0;
@@ -818,7 +1048,7 @@ internal sealed class LevelEditor
         return null;
     }
 
-    private static object MakeSpawnData(object id, object point, object team)
+    private static object MakeSpawnData(object id, object point, object team, bool isPoi = false, object poiLoot = null)
     {
         var type = ModelType("SpawnData");
         var player = ModelType("PlayerId");
@@ -851,6 +1081,17 @@ internal sealed class LevelEditor
         args[4] = team; args[5] = false;
         // The supplied build's native optional values are default(T)/false.
         for (int i = 6; i < args.Length; i++) args[i] = NativeDefault(parameters[i].ParameterType);
+        if (isPoi)
+        {
+            if (poiLoot == null || parameters[19].ParameterType != ModelType("LootTableId") ||
+                !parameters[19].ParameterType.IsInstanceOfType(poiLoot))
+                throw new InvalidOperationException("Exact POI loot binding unavailable.");
+            args[10] = true;
+            // The optional POI marker is not required for a native interaction.
+            // If the wrapper exposes a direct point, use the chosen root tile.
+            if (parameters[11].ParameterType.IsInstanceOfType(point)) args[11] = point;
+            args[19] = poiLoot;
+        }
         return ctor.Invoke(args);
     }
 
@@ -865,6 +1106,60 @@ internal sealed class LevelEditor
         if (cast == null || cast.Pointer != native.Pointer || !requestType.IsInstanceOfType(cast))
             throw new InvalidOperationException("Native IRequest cast failed: " + messageType.Name);
         return cast;
+    }
+
+    private void SpawnPoi(SpawnCommand command)
+    {
+        if (!plugin.VerifiedGame || !showPois || showForms || !command.Enemy.IsPoi)
+            throw new InvalidOperationException("Interactable placement not authorized.");
+        if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason) || !command.Snapshot.SameSession(live))
+            throw new InvalidOperationException("Interactable placement rejected: " + reason);
+        if (!HouseRules.TryGetLevelEditorPicker(live, out var handler, out reason))
+            throw new InvalidOperationException(reason);
+        RequireMapIdle(handler);
+        var board = new BoardReader(live);
+        var tile = board.Read(command.Tile.X, command.Tile.Y);
+        var point = board.Point(tile.X, tile.Y);
+        if (!tile.Available || !board.CanSpawnPieceOnPosition(point) || TryGetTileEffectsAt(live, point))
+            throw new InvalidOperationException("Interactable needs a free walkable tile without another effect.");
+        Enemy chosen = null;
+        foreach (var candidate in ReadPoiCatalog(live))
+            if (candidate.Key == command.Enemy.Key && candidate.PoiStepPointer == command.Enemy.PoiStepPointer &&
+                candidate.PoiInteractionRegistryPointer == command.Enemy.PoiInteractionRegistryPointer &&
+                candidate.Definition != null && candidate.Definition == command.Enemy.Definition)
+            { chosen = candidate; break; }
+        if (chosen == null) throw new InvalidOperationException("Selected interactable is no longer available in this level.");
+        var id = Call(chosen.Definition, "get_PieceTypeId");
+        var team = Enum.Parse(ModelType("Team"), "None");
+        var roomType = Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom");
+        var requestType = Load("Jade.Messaging", "Jade.Messaging.IRequest");
+        var messageType = Load("Jade.Messaging", "Jade.Messaging.RequestSpawnPiece");
+        if (!roomType.IsInstanceOfType(live.Room))
+            throw new InvalidOperationException("Native local interactable room unavailable.");
+        var send = Require(roomType, "Send", false, typeof(void), requestType);
+        var data = MakeSpawnData(id, point, team, isPoi: true, poiLoot: chosen.PoiLoot);
+        var message = Constructor(messageType, ModelType("SpawnData")).Invoke(new[] { data });
+        var request = CheckedRequest(message, messageType, requestType);
+        if (!HouseRules.TryGetLevelEditorContext(out var final, out reason) || !live.SameSession(final) ||
+            PoiStep(final, out var finalInteractions).Pointer != chosen.PoiStepPointer ||
+            finalInteractions.Pointer != chosen.PoiInteractionRegistryPointer)
+            throw new InvalidOperationException("Session changed before interactable dispatch: " + reason);
+        if (Call(live.Room, "get_HasRequestsInQueue") is not bool busy || busy)
+            throw new InvalidOperationException("Local room busy; retry manually.");
+        send.Invoke(live.Room, new[] { request });
+        log.LogInfo("BMF level editor POI request submitted: " + chosen.Name + " at " + tile.X + "," + tile.Y);
+        selectedTile = null; confirming = false;
+        if (mapMode == 1)
+        {
+            snapshot = live;
+            status = "Interactable request submitted. Check the game; middle-click another tile.";
+        }
+        else
+        {
+            selectedEnemy = null;
+            cells = new TileCell[WindowSize, WindowSize]; snapshot = null;
+            status = "Interactable request submitted. Check the game, then Refresh.";
+        }
     }
 
     private void SpawnTrap(SpawnCommand command)
@@ -917,7 +1212,8 @@ internal sealed class LevelEditor
     private void Spawn(SpawnCommand command)
     {
         if (command.Enemy.IsTrap) { SpawnTrap(command); return; }
-        if (showTraps) throw new InvalidOperationException("Placement category changed.");
+        if (command.Enemy.IsPoi) { SpawnPoi(command); return; }
+        if (showTraps || showPois) throw new InvalidOperationException("Placement category changed.");
         if (!plugin.VerifiedGame) throw new InvalidOperationException("Spawn rejected: unverified build.");
         if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason))
             throw new InvalidOperationException("Spawn rejected: " + reason);
@@ -1046,7 +1342,8 @@ internal sealed class LevelEditor
             if (mapMode == 1)
             {
                 if (!tile.Available || (showTraps ? TryGetTileEffectsAt(live, reader.Point(tile.X, tile.Y)) :
-                    !reader.CanSpawnPieceOnPosition(reader.Point(tile.X, tile.Y))))
+                    !reader.CanSpawnPieceOnPosition(reader.Point(tile.X, tile.Y))) ||
+                    (showPois && TryGetTileEffectsAt(live, reader.Point(tile.X, tile.Y))))
                     throw new InvalidOperationException(showTraps ? "Trap needs a free tile without another effect." : "That tile is occupied or blocked.");
                 selectedTile = tile;
                 status = "Selected (" + tile.X + "," + tile.Y + "). Confirm placement.";
@@ -1323,12 +1620,13 @@ internal sealed class LevelEditor
             }
             if (Button(115, 15 + 3 * actionWidth, actionWidth - 3, PlacementCategory))
             {
-                if (showTraps) { showTraps = false; showProps = false; }
+                if (showPois) { showPois = false; showTraps = false; showProps = false; }
+                else if (showTraps) { showTraps = false; showProps = false; showPois = true; }
                 else if (showProps) { showProps = false; showTraps = true; }
                 else showProps = true;
                 selectedEnemy = null; selectedTile = null; pending = null; confirming = false;
                 ApplyFilter();
-                status = showTraps ? trapCatalogStatus :
+                status = showPois ? poiCatalogStatus : showTraps ? trapCatalogStatus :
                     showProps ? props.Count + " destructible props available." : enemies.Count + " enemies available.";
             }
             if (snapshot == null)
@@ -1369,10 +1667,10 @@ internal sealed class LevelEditor
             Label(footer - 2, selectedTile == null ? "Board " + sizeX + "x" + sizeY + " | origin (" + startX + "," + startY + ") | . free # blocked P piece" :
                 "(" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             Label(footer + 20, PlacementKind + ": " + (selectedEnemy?.Name ??
-                (showTraps ? "select registered native trap/hazard" : showProps ? "select registered 1x1 destructible prop" : "select registered 1x1 enemy from list")));
+                (showPois ? "select registered chest or fountain" : showTraps ? "select registered native trap/hazard" : showProps ? "select registered 1x1 destructible prop" : "select registered 1x1 enemy from list")));
             if (selectedTile?.Available == true && selectedEnemy != null && !refresh && !pan && pending == null)
             {
-                if (Button(footer + 42, 15, inner, confirming ? (showTraps ? "Confirm trap spawn (local solo)" : showProps ? "Confirm prop spawn (local solo)" : "Confirm enemy spawn (local solo)") : (showTraps ? "Place selected trap" : showProps ? "Place selected prop" : "Place selected enemy")))
+                if (Button(footer + 42, 15, inner, confirming ? (showPois ? "Confirm interactable spawn (local solo)" : showTraps ? "Confirm trap spawn (local solo)" : showProps ? "Confirm prop spawn (local solo)" : "Confirm enemy spawn (local solo)") : (showPois ? "Place selected interactable" : showTraps ? "Place selected trap" : showProps ? "Place selected prop" : "Place selected enemy")))
                 {
                     if (confirming) { pending = new SpawnCommand(snapshot, selectedTile, selectedEnemy); confirming = false; }
                     else confirming = true;

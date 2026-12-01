@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.54-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.55-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.55 — Advanced Level Editor: treasure chests and healing fountains
+
+Open F10 > Level Editor > Refresh, then cycle Enemies > Props > Traps > Interactables. Select a registered treasure chest or healing fountain, choose Place on map, middle-click a free walkable tile without an existing tile effect and confirm placement. Grid placement is also supported. Use Developer mode and House Rules in a disposable local solo campaign; back up saves first.
+
+The catalogue is restricted to current-level native POI mappings and registered 1x1 noncreature pieces with native single-use or multiple-use interactions. Authored chest loot overrides use the native loot-table helper; the default option uses the native NoOverride ID. The native spawn request marks the piece as a POI and leaves normal gameplay rules in control. This is experimental: catalogue contents and successful use, loot, healing and visual markers require in-game verification. It does not add quest markers, exits, scripted encounters, mimics, racks, custom loot or remove protected POIs. Existing enemy, prop and tile-effect placement is unchanged.
 
 ## v0.6.54 — Advanced Level Editor: expanded traps and tile effects
 
