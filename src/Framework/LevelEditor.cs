@@ -186,7 +186,8 @@ internal sealed class LevelEditor
                     mapPickRequested = false;
                     PickMapTile();
                 }
-                if (mapMode == 5 && status.StartsWith("Object relocation submitted", StringComparison.Ordinal))
+                if ((mapMode == 2 || mapMode == 5) && (status.StartsWith("Object relocation submitted", StringComparison.Ordinal) ||
+                    status.StartsWith("Object deletion submitted", StringComparison.Ordinal)))
                 {
                     _ = ObjectRelocator.Waiting;
                     status = ObjectRelocator.Status;
@@ -1416,9 +1417,9 @@ internal sealed class LevelEditor
             }
             else if (mapMode == 2)
             {
-                removalTarget = ValidateRemovalTarget(reader, tile);
+                removalTarget = ValidateRemovalTarget(live, reader, tile);
                 selectedTile = tile;
-                status = "Selected " + removalTarget.TypeKey + ". Confirm removal.";
+                status = "Selected " + removalTarget.TypeKey + ". Confirm deletion.";
             }
             else if (mapMode == 5)
             {
@@ -1511,22 +1512,35 @@ internal sealed class LevelEditor
         finally { heroTarget = null; selectedTile = null; }
     }
 
-    // Removal means the native damage/destruction process for an eligible
+    // Deletion means the native despawn process for an eligible
     // hostile creature or attackable prop. Never destroy Unity scene objects,
     // directly edit the board, down heroes, remove NPCs or touch POI pieces.
-    private static RemovalTarget ValidateRemovalTarget(BoardReader board, TileCell tile)
+    private static RemovalTarget ValidateRemovalTarget(Context live, BoardReader board, TileCell tile)
     {
         if (!tile.Exists || !tile.Occupied) throw new InvalidOperationException("No occupied piece at this tile.");
         var piece = board.PieceAt(board.Point(tile.X, tile.Y));
-        if (piece == null || piece.Pointer == IntPtr.Zero || piece.GetType().FullName != "Jade.GameModel.Piece")
+        string key = ValidateDeletablePiece(live, piece);
+        var id = (int)Call(Get(piece, "pieceId"), "get_Id");
+        return new RemovalTarget(piece, id, key, tile);
+    }
+
+    internal static string ValidateDeletablePiece(Context live, object piece)
+    {
+        if (piece is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero || piece.GetType().FullName != "Jade.GameModel.Piece")
             throw new InvalidOperationException("Piece identity unavailable.");
         if (Get(piece, "isPlayerControlled") is not bool controlled || controlled ||
             Get(piece, "isDownable") is not bool downable || downable ||
+            Get(piece, "isTransformedPiece") is not bool transformed || transformed ||
             Get(piece, "isPOI") is not bool poi || poi ||
             Get(piece, "usesHealth") is not bool usesHealth || !usesHealth ||
             Get(piece, "isCreatureNonNpc") is not bool creature ||
             Get(piece, "isAttackableProp") is not bool prop)
             throw new InvalidOperationException("Protected or non-destructible piece.");
+        var player = ModelType("PlayerId");
+        var none = Require(player, "get_None", true, player).Invoke(null, null);
+        if (Call(Get(piece, "ownerId"), "get_Id") is not ulong owner ||
+            Call(none, "get_Id") is not ulong unowned || owner != unowned)
+            throw new InvalidOperationException("Owned pieces are protected.");
         var team = Get(piece, "team")?.ToString();
         if (!(creature && team == "EnemyOfPlayers") && !(prop && !creature && (team == "None" || team == "EnemyOfPlayers")))
             throw new InvalidOperationException("Only hostile creatures and destructible non-player props can be removed.");
@@ -1538,9 +1552,16 @@ internal sealed class LevelEditor
         if (!ModelType("PieceId").IsInstanceOfType(pieceId) || Call(pieceId, "get_Id") is not int id || id < 0)
             throw new InvalidOperationException("Piece ID unavailable.");
         var typeId = Get(piece, "typeId");
-        if (Call(typeId, "get_Id") is not string key || string.IsNullOrWhiteSpace(key))
+        if (Call(typeId, "get_Id") is not string key || string.IsNullOrWhiteSpace(key) ||
+            Call(typeId, "get_Guid") is not string guid || string.IsNullOrWhiteSpace(guid))
             throw new InvalidOperationException("Piece type unavailable.");
-        return new RemovalTarget(piece, id, key, tile);
+        var registry = live.Registry;
+        var definitionType = Load("GameDefinitions", "Jade.GameDefinitions.PieceDefinition");
+        if (registry == null || !ModelType("PieceTypeId").IsInstanceOfType(typeId) ||
+            Require(registry.GetType(), "GetPieceDefinition", false, definitionType, ModelType("PieceTypeId"))
+                .Invoke(registry, new[] { typeId }) is not UObject definition || definition == null)
+            throw new InvalidOperationException("Current registered piece unavailable.");
+        return key + " | " + guid;
     }
 
     // Only current registered, living, unowned 1x1 destructible props.
@@ -1617,75 +1638,6 @@ internal sealed class LevelEditor
         ClearObjectSelection(); selectedTile = null;
     }
 
-    // Read the registered physical damage type from the live board's native
-    // audio/visual manager; both definitions registries originate in the
-    // current board presenter. No fabricated damage IDs or arbitrary assets.
-    private static object PhysicalDamageId(Context context, object handler)
-    {
-        var presenter = Get(handler, "boardPresenter");
-        var state = Get(presenter, "gameState") as Il2CppObjectBase;
-        if (state == null || state.Pointer != context.State.Pointer) throw new InvalidOperationException("Board presenter changed.");
-        var manager = Get(presenter, "audioHapticVisualManager");
-        var pieces = Get(manager, "pieceRegistry") as Il2CppObjectBase;
-        if (context.Registry == null || pieces == null || pieces.Pointer != context.Registry.Pointer)
-            throw new InvalidOperationException("Current damage registry identity not verified.");
-        var registry = Get(manager, "damageTypeRegistry");
-        var registryType = Load("GameDefinitions", "Jade.GameDefinitions.DamageTypeRegistry");
-        var idType = ModelType("DamageTypeId");
-        var defType = Load("GameDefinitions", "Jade.GameDefinitions.DamageTypeDefinition");
-        if (!registryType.IsInstanceOfType(registry)) throw new InvalidOperationException("Current damage registry unavailable.");
-        // The supplied build's DamageTypeId.PHYSICAL_DAMAGE_TYPE_NAME
-        // metadata constant is "Physical".
-        var args = new object[] { "Physical", null };
-        if (Require(registryType, "TryGetDamageTypeIdByName", false, typeof(bool), typeof(string), idType.MakeByRefType())
-            .Invoke(registry, args) is not bool found || !found || !idType.IsInstanceOfType(args[1]) ||
-            Call(args[1], "get_Id") is not string name || name != "Physical" ||
-            Require(registryType, "GetDamageTypeDefinition", false, defType, idType).Invoke(registry, new[] { args[1] }) is not UObject def ||
-            def == null)
-            throw new InvalidOperationException("Registered physical damage type unavailable.");
-        return args[1];
-    }
-
-    private static object MakeRemovalRequest(RemovalTarget target, object damageId)
-    {
-        var stats = Get(target.Piece, "stats");
-        var statsType = ModelType("StatsFacade");
-        var statType = ModelType("Stats+Type");
-        if (!statsType.IsInstanceOfType(stats) || !statType.IsEnum)
-            throw new InvalidOperationException("Native piece stats unavailable.");
-        var get = Require(statsType, "GetStat", false, typeof(int), statType);
-        int hp = (int)get.Invoke(stats, new[] { Enum.Parse(statType, "Health") });
-        // Not every native piece defines PhysicalArmor. GetStat throws for
-        // those pieces; the verified TryGetStat(Type, out int, int) overload
-        // explicitly provides a default value when that stat is absent.
-        var tryGet = Require(statsType, "TryGetStat", false, typeof(bool), statType, typeof(int).MakeByRefType(), typeof(int));
-        var armorArgs = new object[] { Enum.Parse(statType, "PhysicalArmor"), 0, 0 };
-        if (tryGet.Invoke(stats, armorArgs) is not bool armorFound || armorArgs[1] is not int armor ||
-            (!armorFound && armor != 0))
-            throw new InvalidOperationException("Physical armour read failed.");
-        if (hp <= 0 || hp > 10000 || armor < 0 || armor > 10000)
-            throw new InvalidOperationException("Piece health or armor outside supported removal range.");
-        int damage = checked(hp + armor + 1);
-        var elementType = Load("Jade.Messaging", "Jade.Messaging.DamageTypeWithProperties");
-        var damageIdType = ModelType("DamageTypeId");
-        ConstructorInfo ctor = null;
-        foreach (var c in elementType.GetConstructors())
-        {
-            var p = c.GetParameters();
-            if (p.Length != 3 || p[0].ParameterType != typeof(int) || p[1].ParameterType != damageIdType ||
-                p[0].Name != "damage" || p[1].Name != "typeId" || p[2].Name != "additionalTags" ||
-                p[2].ParameterType.IsValueType || p[2].ParameterType.IsByRef) continue;
-            if (ctor != null) throw new InvalidOperationException("Ambiguous damage element constructor.");
-            ctor = c;
-        }
-        if (ctor == null) throw new InvalidOperationException("Damage element constructor unavailable.");
-        // Verified native constructor explicitly replaces a null additionalTags
-        // reference with its own empty tags collection (GameAssembly 0x1822a8ed0).
-        var element = ctor.Invoke(new[] { (object)damage, damageId, (object)null });
-        var requestType = Load("Jade.Messaging", "Jade.Messaging.RequestTryDealDamageToPiece");
-        return Constructor(requestType, elementType, ModelType("PieceId")).Invoke(new[] { element, Get(target.Piece, "pieceId") });
-    }
-
     private void Remove(RemovalCommand command)
     {
         if (!plugin.VerifiedGame) throw new InvalidOperationException("Removal rejected: unverified build.");
@@ -1693,7 +1645,7 @@ internal sealed class LevelEditor
         if (!command.Snapshot.SameSession(live)) throw new InvalidOperationException("Session changed. Refresh.");
         var reader = new BoardReader(live);
         var tile = reader.Read(command.Target.Tile.X, command.Target.Tile.Y);
-        var target = ValidateRemovalTarget(reader, tile);
+        var target = ValidateRemovalTarget(live, reader, tile);
         if (command.ObjectEdit)
         {
             if (mapMode != 5 || command.Target.Id != target.Id || command.Target.Piece.Pointer != target.Piece.Pointer ||
@@ -1703,23 +1655,9 @@ internal sealed class LevelEditor
         else if (!command.Target.SamePiece(target)) throw new InvalidOperationException("Selected piece moved or changed.");
         if (!HouseRules.TryGetLevelEditorPicker(live, out var handler, out reason)) throw new InvalidOperationException(reason);
         RequireMapIdle(handler);
-        var nativeMessage = MakeRemovalRequest(target, PhysicalDamageId(live, handler));
-        var message = Load("Jade.Messaging", "Jade.Messaging.RequestTryDealDamageToPiece");
-        var roomType = Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom");
-        var requestType = Load("Jade.Messaging", "Jade.Messaging.IRequest");
-        if (!roomType.IsInstanceOfType(live.Room))
-            throw new InvalidOperationException("Native local removal room type unavailable.");
-        var request = CheckedRequest(nativeMessage, message, requestType);
-        var send = Require(roomType, "Send", false, typeof(void), requestType);
-        if (Call(live.Room, "get_HasRequestsInQueue") is not bool busy || busy)
-            throw new InvalidOperationException("Local room busy; select again after it becomes idle.");
-        if (!HouseRules.TryGetLevelEditorContext(out var final, out reason) || !live.SameSession(final))
-            throw new InvalidOperationException("Session changed before dispatch: " + reason);
-        send.Invoke(live.Room, new[] { request });
-        log.LogInfo("BMF level editor removal damage request submitted: " + target.TypeKey + " at " + tile.X + "," + tile.Y);
+        status = ObjectRelocator.QueueDelete(live, target.Piece, tile.X, tile.Y, command.ObjectEdit);
         selectedTile = null; removalTarget = null; snapshot = live;
         ClearObjectSelection();
-        status = "Removal damage submitted. Check result; game death/loot rules apply.";
     }
 
     // A compact overlay leaves the game map visible. Middle-click is reserved
@@ -1736,10 +1674,10 @@ internal sealed class LevelEditor
             GUI.Box(panel, mapMode == 1 ? ("BMF | Place " + PlacementKind.ToLowerInvariant() + " on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : mapMode == 5 ? "BMF | Edit objects" : "BMF | Remove piece from game map");
             bool formWaiting = mapMode == 3 && HeroForms.Waiting;
             bool ready = !mapPickRequested && pending == null && pendingRemoval == null && pendingForm == null && !formWaiting &&
-                !pendingObject.HasValue && (mapMode != 5 || !ObjectRelocator.Waiting);
+                !pendingObject.HasValue && ((mapMode != 5 && mapMode != 2) || !ObjectRelocator.Waiting);
             GUI.Label(new Rect(x + 12, y + 23, width - 24, 22), mapMode == 1 ?
                 PlacementKind + ": " + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : mapMode == 5 ? (objectTarget == null ? "Select a prop; POIs, traps and creatures are protected." :
-                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : "Enemies and destructible props only. Normal death effects apply.");
+                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : "Eligible enemies and destructible props only. Native despawn events apply.");
             GUI.Label(new Rect(x + 12, y + 45, width - 24, 22), selectedTile == null ?
                 "Middle-click a tile/piece on the 3D game board." : "Selected tile (" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             float half = (width - 30) * 0.5f;
@@ -1752,8 +1690,12 @@ internal sealed class LevelEditor
             }
             else if (ready && mapMode == 2 && removalTarget != null)
             {
-                if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), "Confirm removal (damage)"))
-                    pendingRemoval = new RemovalCommand(snapshot, removalTarget);
+                if (ObjectRelocator.DeleteReady)
+                {
+                    if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), "Confirm deletion"))
+                        pendingRemoval = new RemovalCommand(snapshot, removalTarget);
+                }
+                else GUI.Label(new Rect(x + 18 + half, y + 72, half, 27), "Native deletion unavailable");
             }
             else if (ready && mapMode == 5 && objectTarget != null)
             {
@@ -1763,8 +1705,12 @@ internal sealed class LevelEditor
                         pendingObject = (objectTarget, objectDestination);
                 }
                 else GUI.Label(new Rect(x + 18 + half, y + 72, half, 27), ObjectRelocator.Ready ? "Middle-click free destination" : "Relocation binding unavailable");
-                if (GUI.Button(new Rect(x + 12, y + 128, width - 24, 26), "Remove selected prop (damage)"))
-                    pendingRemoval = new RemovalCommand(snapshot, objectTarget, objectEdit: true);
+                if (ObjectRelocator.DeleteReady)
+                {
+                    if (GUI.Button(new Rect(x + 12, y + 128, width - 24, 26), "Delete Object"))
+                        pendingRemoval = new RemovalCommand(snapshot, objectTarget, objectEdit: true);
+                }
+                else GUI.Label(new Rect(x + 12, y + 128, width - 24, 26), "Native deletion unavailable");
             }
             else if (ready && mapMode == 3 && heroTarget != null && selectedEnemy != null)
             {

@@ -1,4 +1,10 @@
-# v0.6.57-alpha validation
+# v0.6.58-alpha validation
+
+## v0.6.58 native deletion
+
+Verified the supplied native v39 metadata for GameLogic method 52110/token 0x06001183: `IEnumerator DespawnPiece(List<Piece> piecesToDespawn, bool despawnWithDelays, TimelineId despawnAnimationOverride, bool removeFromTurnQueue, bool shouldFreeEngulfedPieces)`. The separate overload token 0x06001182 takes IEncounterDespawnAnimationType and is excluded. The native code at 0x1808779a0 selects its default despawn animation on a null override (0x180877bab), and both cleanup flags are native bools with defaults true. The existing debug handler factory supplies the actual state and PieceDespawner; the queued command resolves that exact handler and registry, checks the selected piece on both board copies and invokes the one-element native list with false/null/true/true. No damage request is constructed. Eligibility excludes owned/transformed/player-controlled/downable pieces, POIs, NPCs and unsupported objects. Native despawn events may still affect gameplay; specific POI/marker and tile-effect cleanup remain unverified and disabled.
+
+The revised source-contract tests failed on the old damage path and pass on the native path. All 122 development source checks and 13 release checks pass. Windows compilation and live testing are pending: verify deletion of an ordinary placed prop and nonessential enemy, confirm vacated tiles accept a new placement, confirm no damage numbers, and check native turn queue/state, relocation and protected targets. Do not test on a valued save.
 
 ## v0.6.57 object editor: selection, relocation and removal
 

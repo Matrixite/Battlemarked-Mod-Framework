@@ -8,7 +8,7 @@ class ObjectEditorTests(unittest.TestCase):
     def test_object_selection_and_confirmation_are_separate_from_hero_and_enemy_tools(self):
         s = (SRC / "LevelEditor.cs").read_text()
         for token in ('"Edit objects"', 'BeginMapTool(5)', 'objectTarget', 'objectDestination',
-                      '"Confirm relocation"', '"Remove selected prop (damage)"', 'ObjectRelocator.Queue'):
+                      '"Confirm relocation"', '"Delete Object"', 'ObjectRelocator.Queue'):
             self.assertIn(token, s)
         self.assertIn('ObjectRelocator.Cancel()', s)
         self.assertIn('ValidateEditableProp', s)
@@ -17,7 +17,7 @@ class ObjectEditorTests(unittest.TestCase):
         s = (SRC / "LevelEditor.cs").read_text()
         start = s.find('internal static string ValidateEditableProp')
         self.assertGreaterEqual(start, 0)
-        block = s[start:s.index('private static object PhysicalDamageId', start)]
+        block = s[start:s.index('private void Remove(', start)]
         for token in ('isPlayerControlled', 'isDownable', 'isPOI', 'isCreatureNonNpc',
                       'isAttackableProp', 'GetPieceTileSize', 'ValidateProp', 'GetPieceDefinition',
                       'PieceCenter', 'IsDead', 'ownerId', 'get_None'):

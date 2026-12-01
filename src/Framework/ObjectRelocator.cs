@@ -12,7 +12,10 @@ internal static class ObjectRelocator
     private static ModuleContext ctx;
     private static int mainThread;
     private static Type requestType, commandType, handlerType, interactType, requestIdType, handlerInterface;
-    private static MethodInfo forceMove, makeContext;
+    private static MethodInfo forceMove, makeContext, despawn, addPiece;
+    private static ConstructorInfo pieceListCtor;
+    private static Type despawnerType;
+    private static readonly Dictionary<IntPtr, (Il2CppObjectBase State, Il2CppObjectBase Helper)> despawners = new();
     private static MemberInfo coroutineMember;
     private static Type animationType, hierarchyType;
     private static object direct, noCorrection;
@@ -23,6 +26,7 @@ internal static class ObjectRelocator
         internal LevelEditor.Context Context;
         internal string Token, Session, TypeKey, Level;
         internal IntPtr ViewPiece;
+        internal bool Delete, PropOnly;
         internal ulong Host;
         internal int Id, X, Y, DestX, DestY;
         internal DateTime Expires;
@@ -39,6 +43,9 @@ internal static class ObjectRelocator
         Environment.CurrentManagedThreadId == mainThread;
     internal static bool Ready => CaptureAllowed && forceMove != null &&
         Plugin.Instance?.DeveloperModeEnabled == true;
+    internal static bool DeleteReady => CaptureAllowed && Plugin.Instance?.DeveloperModeEnabled == true &&
+        despawn != null && pieceListCtor != null && addPiece != null;
+    private static bool Allowed(Command command) => command.Delete ? DeleteReady : Ready;
     private static MethodInfo Exact(Type type, string name, bool isStatic, Type result, params Type[] args)
     {
         var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic |
@@ -114,6 +121,12 @@ internal static class ObjectRelocator
             ctx = context;
             Status = "Native object editor ready.";
             context.Log.LogInfo("BMF object editor: native request and force-movement bindings attached.");
+            try { AttachDeletion(context); }
+            catch (Exception ex)
+            {
+                despawn = null; pieceListCtor = null; addPiece = null; despawners.Clear();
+                context.Log.LogWarning("BMF native deletion unavailable: " + ex.GetBaseException().Message);
+            }
         }
         catch (Exception ex)
         {
@@ -123,20 +136,78 @@ internal static class ObjectRelocator
         }
     }
 
+    private static void AttachDeletion(ModuleContext context)
+    {
+        despawnerType = Logic("PieceDespawner");
+        var pieceType = Model("Piece");
+        var timeline = Model("TimelineId");
+        // Verified native metadata v39 token 0x06001183, method 52110:
+        // IEnumerator DespawnPiece(List<Piece>, bool, TimelineId, bool, bool).
+        // The other overload takes IEncounterDespawnAnimationType instead.
+        foreach (var candidate in despawnerType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (candidate.Name != "DespawnPiece" || candidate.ReturnType != typeof(IEnumerator) ||
+                candidate.IsAbstract || candidate.ContainsGenericParameters) continue;
+            var p = candidate.GetParameters();
+            if (p.Length != 5 || p[0].Name != "piecesToDespawn" ||
+                !p[0].ParameterType.IsGenericType ||
+                p[0].ParameterType.GetGenericTypeDefinition().FullName != "Il2CppSystem.Collections.Generic.List`1" ||
+                p[0].ParameterType.GetGenericArguments()[0] != pieceType ||
+                p[1].Name != "despawnWithDelays" || p[1].ParameterType != typeof(bool) ||
+                p[2].Name != "despawnAnimationOverride" || p[2].ParameterType != timeline ||
+                p[3].Name != "removeFromTurnQueue" || p[3].ParameterType != typeof(bool) ||
+                p[4].Name != "shouldFreeEngulfedPieces" || p[4].ParameterType != typeof(bool)) continue;
+            if (despawn != null) throw new InvalidOperationException("Ambiguous native despawn signature.");
+            despawn = candidate;
+            pieceListCtor = p[0].ParameterType.GetConstructor(Type.EmptyTypes);
+            addPiece = Exact(p[0].ParameterType, "Add", false, typeof(void), pieceType);
+        }
+        if (despawn == null || pieceListCtor == null || addPiece == null)
+            throw new InvalidOperationException("Exact single-list native despawn binding unavailable.");
+        var factory = Exact(Logic("RequestHandlerDebugCommandFactory"), "Create", true, handlerType,
+            Logic("IDebugCommands"), Model("GameState"), Logic("PieceAIRunner"), despawnerType,
+            Logic("CharacterSheets.ICharacterSheetUpdater"), Definition("PieceAnimationConfig"),
+            Logic("ITelegraphedTilesHelper"), Load("GameTags", "Jade.GameTags.AffectedPiecesConfig"),
+            Definition("PieceRegistry"), Logic("IPieceSpawner"), Logic("ParallelBufferingViewEventPlayer"));
+        context.Patches.Patch(factory, postfix: Hook(nameof(CaptureDespawner)));
+        context.Log.LogInfo("BMF object editor: native no-damage despawn binding attached.");
+    }
+
+    private static void CaptureDespawner(object __1, object __3, object __result)
+    {
+        if (!CaptureAllowed || despawn == null) return;
+        try
+        {
+            var handler = Cast(__result, handlerType);
+            var state = Cast(__1, Model("GameState"));
+            var helper = Cast(__3, despawnerType);
+            if (handler == null || state == null || helper == null || !SameNative(Get(helper, "gameState"), state))
+                return;
+            if (despawners.Count >= 8 && !despawners.ContainsKey(handler.Pointer)) despawners.Clear();
+            despawners[handler.Pointer] = (state, helper);
+            ctx.Log.LogInfo("BMF object editor: native despawner captured.");
+        }
+        catch (Exception ex) { ctx?.Log.LogWarning("BMF despawner capture: " + ex.GetBaseException().Message); }
+    }
+
     internal static bool Waiting
     {
         get
         {
-            if (pending != null && (!Ready || DateTime.UtcNow > pending.Expires))
+            if (pending != null && (!Allowed(pending) || DateTime.UtcNow > pending.Expires))
             {
                 pending = null;
-                Status = "Object relocation cancelled or timed out.";
+                Status = "Object edit cancelled or timed out.";
             }
             return pending != null;
         }
     }
     internal static void Cancel() { pending = null; }
-    internal static void Stop() { Cancel(); ctx = null; forceMove = null; makeContext = null; coroutineMember = null; }
+    internal static void Stop()
+    {
+        Cancel(); ctx = null; forceMove = null; makeContext = null; coroutineMember = null;
+        despawn = null; addPiece = null; pieceListCtor = null; despawners.Clear();
+    }
 
     private static int Id(object piece) => (int)Call(Get(piece, "pieceId"), "get_Id");
     private static object Point(int x, int y) => Model("IntPoint2D").GetConstructor(new[] { typeof(int), typeof(int) })
@@ -172,12 +243,32 @@ internal static class ObjectRelocator
         return Submit(live, command);
     }
 
+    internal static string QueueDelete(LevelEditor.Context context, Il2CppObjectBase piece, int x, int y, bool propOnly)
+    {
+        if (!DeleteReady || Waiting) throw new InvalidOperationException("Native object deletion not ready.");
+        if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason) || !context.SameSession(live))
+            throw new InvalidOperationException("Object deletion rejected: " + reason);
+        var command = new Command
+        {
+            Context = live, Token = "bmf-object-delete-" + Guid.NewGuid().ToString("N"),
+            Session = Session(live.State), Host = (ulong)Call(Get(live.State, "hostPlayerId"), "get_Id"),
+            Level = Level(live.Board), Id = Id(piece),
+            TypeKey = propOnly ? LevelEditor.ValidateEditableProp(live, piece) : LevelEditor.ValidateDeletablePiece(live, piece),
+            ViewPiece = piece.Pointer, X = x, Y = y, Delete = true, PropOnly = propOnly,
+            Expires = DateTime.UtcNow.AddSeconds(15)
+        };
+        ValidateSource(live, PieceAt(live.Board, Point(x, y)), command, true);
+        return Submit(live, command);
+    }
+
     private static void ValidateSource(LevelEditor.Context context, object piece, Command command, bool isView)
     {
         if (piece is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero ||
             (isView && native.Pointer != command.ViewPiece) || Id(piece) != command.Id ||
-            LevelEditor.ValidateEditableProp(context, piece) != command.TypeKey)
+            (command.Delete && !command.PropOnly ? LevelEditor.ValidateDeletablePiece(context, piece) :
+                LevelEditor.ValidateEditableProp(context, piece)) != command.TypeKey)
             throw new InvalidOperationException("Selected prop moved or changed.");
+        if (command.Delete) return; // The selected occupied tile may be a corner of a multi-tile enemy.
         var pos = HeroForms.PieceCenter(piece);
         if ((int)Get(pos, "x") != command.X || (int)Get(pos, "y") != command.Y)
             throw new InvalidOperationException("Selected prop position changed.");
@@ -190,14 +281,18 @@ internal static class ObjectRelocator
             throw new InvalidOperationException("Local request queue busy; retry when idle.");
         var message = commandType.GetConstructor(new[] { typeof(string) })?.Invoke(new object[] { command.Token });
         var request = LevelEditor.CheckedRequest(message, commandType, requestType);
-        var send = Exact(Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom"), "Send", false, typeof(void), requestType);
-        if (!Ready || !HouseRules.TryGetLevelEditorContext(out var final, out _) || !live.SameSession(final))
+        var roomType = Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom");
+        if (!roomType.IsInstanceOfType(live.Room))
+            throw new InvalidOperationException("Native local edit room unavailable.");
+        var send = Exact(roomType, "Send", false, typeof(void), requestType);
+        if (!Allowed(command) || !HouseRules.TryGetLevelEditorContext(out var final, out _) || !live.SameSession(final))
             throw new InvalidOperationException("Session changed before move dispatch.");
         pending = command;
-        Status = "Object relocation submitted; waiting for game.";
+        Status = command.Delete ? "Object deletion submitted; waiting for game." : "Object relocation submitted; waiting for game.";
         try { send.Invoke(live.Room, new[] { request }); }
         catch { pending = null; throw; }
-        ctx.Log.LogInfo("BMF object relocation request submitted: " + command.TypeKey + " to " + command.DestX + "," + command.DestY);
+        ctx.Log.LogInfo(command.Delete ? "BMF object deletion request submitted: " + command.TypeKey + " at " + command.X + "," + command.Y :
+            "BMF object relocation request submitted: " + command.TypeKey + " to " + command.DestX + "," + command.DestY);
         return Status;
     }
 
@@ -215,7 +310,7 @@ internal static class ObjectRelocator
     private static void CaptureRunner(object __instance, object __0)
     {
         var command = pending;
-        if (command == null || !Ready) return;
+        if (command == null || !Allowed(command)) return;
         try
         {
             if (!Matches(__0, command) || DateTime.UtcNow > command.Expires) return;
@@ -228,9 +323,20 @@ internal static class ObjectRelocator
             {
                 var dictionary = Get(runner, "requestHandlers");
                 debug ??= Handler(dictionary, "DebugCommand", handlerType);
-                interact ??= Handler(dictionary, "Interact", interactType);
-                if (debug != null && interact != null) break;
+                if (!command.Delete) interact ??= Handler(dictionary, "Interact", interactType);
+                if (debug != null && (command.Delete || interact != null)) break;
                 runner = Get(runner, "runnerForRequestIDontKnowOf") as Il2CppObjectBase;
+            }
+            if (command.Delete)
+            {
+                if (debug == null || !despawners.TryGetValue(debug.Pointer, out var capture) ||
+                    !MatchState(capture.State, command) || !SameNative(Get(capture.Helper, "gameState"), capture.State))
+                {
+                    ctx.Log.LogWarning("BMF native deletion: matching despawner unavailable.");
+                    return;
+                }
+                command.Handler = debug; command.State = capture.State; command.Helper = capture.Helper;
+                return;
             }
             if (debug == null || interact == null)
             {
@@ -252,7 +358,7 @@ internal static class ObjectRelocator
     private static bool HandleCommand(object __instance, object __0, ref IEnumerator __result)
     {
         var command = pending;
-        if (command == null || !Ready) return true;
+        if (command == null || !Allowed(command)) return true;
         try
         {
             if (!Matches(__0, command)) return true;
@@ -263,18 +369,33 @@ internal static class ObjectRelocator
                 !SameNative(command.Handler, __instance) || !MatchState(command.State, command) ||
                 !SameNative(Get(command.Helper, "gameState"), command.State) ||
                 !HeroFormPersistence.MatchesStage(command.State, live.State))
-                throw new InvalidOperationException("Native object relocation request does not match the confirmed solo session.");
+                throw new InvalidOperationException("Native object edit request does not match the confirmed solo session.");
             var board = Get(command.State, "board");
             if (Call(board, "get_IsLoaded") is not bool loaded || !loaded)
                 throw new InvalidOperationException("Native board not loaded.");
             var piece = PieceAt(board, Point(command.X, command.Y));
             ValidateSource(live, PieceAt(live.Board, Point(command.X, command.Y)), command, true);
-            LevelEditor.ValidateObjectDestination(live, command.DestX, command.DestY);
+            if (!command.Delete) LevelEditor.ValidateObjectDestination(live, command.DestX, command.DestY);
             if (board is not Il2CppObjectBase nativeBoard || Get(board, "tileSet") is not Il2CppObjectBase tiles)
                 throw new InvalidOperationException("Authoritative board unavailable.");
             var simulation = new LevelEditor.Context(live.Scene, live.Model, command.State, nativeBoard, tiles,
                 live.Room, live.Registry, null);
             ValidateSource(simulation, piece, command, false);
+            if (command.Delete)
+            {
+                if (!despawnerType.IsInstanceOfType(command.Helper) || !SameNative(Get(command.Helper, "pieceRegistry"), live.Registry))
+                    throw new InvalidOperationException("Native despawner registry does not match the active board.");
+                var pieces = pieceListCtor.Invoke(null);
+                addPiece.Invoke(pieces, new[] { piece });
+                // Null animation override selects the native default (0x180877bab);
+                // keep turn-queue removal and freeing engulfed pieces enabled.
+                var removal = despawn.Invoke(command.Helper, new object[] { pieces, false, null, true, true });
+                __result = Cast(removal, typeof(IEnumerator)) as IEnumerator;
+                if (__result == null) throw new InvalidOperationException("Native despawn coroutine unavailable.");
+                Status = "Native deletion accepted; check the board.";
+                ctx.Log.LogInfo("BMF object deletion: native despawn coroutine returned.");
+                return false;
+            }
             LevelEditor.ValidateObjectDestination(simulation, command.DestX, command.DestY);
             var destination = Point(command.DestX, command.DestY);
             var action = makeContext.Invoke(null, new[] { piece, destination });
@@ -294,7 +415,7 @@ internal static class ObjectRelocator
         catch (Exception ex)
         {
             pending = null;
-            Status = "Move rejected: " + ex.GetBaseException().Message;
+            Status = (command.Delete ? "Deletion rejected: " : "Move rejected: ") + ex.GetBaseException().Message;
             ctx?.Log.LogWarning("BMF " + Status);
             return true;
         }

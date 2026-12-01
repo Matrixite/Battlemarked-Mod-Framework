@@ -56,41 +56,37 @@ class LevelEditorTests(unittest.TestCase):
 
     def test_removal_is_confirmed_bounded_and_checks_piece_identity(self):
         editor = (SRC / "LevelEditor.cs").read_text()
-        self.assertIn('Confirm removal', editor)
+        self.assertIn('Confirm deletion', editor)
         self.assertIn('pendingRemoval = null;', editor)
         action = editor[editor.index('private void Remove('):editor.index('internal bool DrawMapTool()')]
-        for check in ('TryGetLevelEditorContext', 'SameSession', 'SamePiece', 'ValidateRemovalTarget',
-                      'RequestTryDealDamageToPiece', 'get_HasRequestsInQueue'):
-            self.assertLess(action.index(check), action.index('send.Invoke'))
-        self.assertEqual(action.count('send.Invoke'), 1)
+        for check in ('TryGetLevelEditorContext', 'SameSession', 'SamePiece', 'ValidateRemovalTarget', 'RequireMapIdle'):
+            self.assertLess(action.index(check), action.index('ObjectRelocator.QueueDelete'))
+        self.assertNotIn('RequestTryDealDamageToPiece', editor)
+        self.assertNotIn('MakeRemovalRequest', editor)
         self.assertNotIn('Destroy(', editor)
-        self.assertNotIn('DespawnPiece(', editor)
         for flag in ('isPlayerControlled', 'isDownable', 'isPOI', 'usesHealth', 'isCreatureNonNpc', 'isAttackableProp'):
             self.assertIn('"' + flag + '"', editor)
 
     def test_send_uses_native_checked_request_cast_not_clr_interface_assignability(self):
-        # 0.6.22 log: the real local room was already proved, but the
-        # native interface wrapper was not CLR-assignable from RequestSpawnPiece.
         editor = (SRC / "LevelEditor.cs").read_text()
-        for start, end in [('private void Spawn(', 'private static void RequireMapIdle'),
-                           ('private void Remove(', 'internal bool DrawMapTool()')]:
-            action = editor[editor.index(start):editor.index(end)]
-            self.assertNotIn('requestType.IsAssignableFrom', action)
-            self.assertIn('CheckedRequest(', action)
-            self.assertLess(action.index('CheckedRequest('), action.index('send.Invoke'))
+        action = editor[editor.index('private void Spawn('):editor.index('private static void RequireMapIdle')]
+        self.assertNotIn('requestType.IsAssignableFrom', action)
+        self.assertLess(action.index('CheckedRequest('), action.index('send.Invoke'))
+        native = (SRC / "ObjectRelocator.cs").read_text()
+        dispatch = native[native.index('private static string Submit('):native.index('private static bool Matches(')]
+        self.assertLess(dispatch.index('CheckedRequest('), dispatch.index('send.Invoke'))
         self.assertIn('FindCast(requestType).Invoke', editor)
         self.assertIn('cast.Pointer != native.Pointer', editor)
 
-    def test_removal_accepts_missing_optional_physical_armor(self):
-        # User's 0.6.22 log: GetStat(PhysicalArmor) threw for an unarmored enemy.
-        editor = (SRC / "LevelEditor.cs").read_text()
-        request = editor[editor.index('private static object MakeRemovalRequest'):editor.index('private void Remove(')]
-        self.assertNotIn('get.Invoke(stats, new[] { Enum.Parse(statType, "PhysicalArmor") })', request)
-        self.assertIn('"TryGetStat"', request)
-        self.assertIn('typeof(int).MakeByRefType()', request)
-        self.assertIn('armorArgs', request)
-        self.assertIn('armorFound', request)
-        self.assertIn('!armorFound && armor != 0', request)
+    def test_deletion_binds_native_despawner_and_never_uses_damage(self):
+        native = (SRC / "ObjectRelocator.cs").read_text()
+        for token in ('"DespawnPiece"', '"piecesToDespawn"', '"despawnAnimationOverride"',
+                      'RequestHandlerDebugCommandFactory', 'CaptureDespawner',
+                      'bmf-object-delete-', 'ValidateDeletablePiece', 'DeleteReady'):
+            self.assertIn(token, native)
+        self.assertNotIn('RequestTryDealDamageToPiece', native)
+        self.assertIn('despawn.Invoke', native)
+        self.assertIn('new object[] { pieces, false, null, true, true }', native)
 
     def test_board_snapshot_and_single_request(self):
         editor = (SRC / "LevelEditor.cs").read_text()
