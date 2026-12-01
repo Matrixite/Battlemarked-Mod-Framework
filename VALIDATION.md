@@ -1,4 +1,8 @@
-# v0.6.59-alpha validation
+# v0.6.60-alpha validation
+
+## v0.6.60 installation build fix
+
+User reported v0.6.59 installation failure. Source review found a definite C# duplicate local declaration (CS0128): both deconstruction declarations in ValidateTileEffect named their second element item. Rename the property iterator to propertyItem and update its use. A targeted source regression failed before the fix and passes afterward. All 126 development and 13 release checks pass. The actual Windows game SDK, interop references and new installer diagnostics were not available here, so Windows installation remains to be confirmed.
 
 ## v0.6.59 extended native removal
 

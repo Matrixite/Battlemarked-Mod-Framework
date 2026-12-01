@@ -1013,10 +1013,10 @@ internal sealed class LevelEditor
             !ValidateTrap(registry, definition, out _, out string key, out _))
             throw new InvalidOperationException("Protected or unregistered tile effect.");
         var properties = Call(definition, "get_TileEffectProperties");
-        var (propertyCount, item) = NativeIndexedCollection(properties, PoiType("TileEffectDefinition+TileEffectProperty"), 128);
+        var (propertyCount, propertyItem) = NativeIndexedCollection(properties, PoiType("TileEffectDefinition+TileEffectProperty"), 128);
         for (int i = 0; i < propertyCount; i++)
         {
-            if (Get(NativeIndexedItem(properties, item, i), "property") is not Il2CppObjectBase property) continue;
+            if (Get(NativeIndexedItem(properties, propertyItem, i), "property") is not Il2CppObjectBase property) continue;
             if (HasNativeType(property, PoiType("TileEffectExecuteActionDefinitionOnRemoval")) ||
                 HasNativeType(property, PoiType("TileEffectGiveAdditionalDataIntegerAsGoldWhenRemoved")))
                 throw new InvalidOperationException("This effect has native removal actions; protected from no-damage deletion.");
