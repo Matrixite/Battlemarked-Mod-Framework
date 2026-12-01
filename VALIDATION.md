@@ -1,4 +1,10 @@
-# v0.6.67-alpha validation
+# v0.6.68-alpha validation
+
+## v0.6.68 terrain catalogue and placement
+
+The supplied metadata exposes Jade.LevelEditor wall/floor/fill-area authoring types, but a safe runtime scene rebuild has not been verified. This implementation enumerates loaded MeshRenderers, filters named scenery roots and groups static visual parts, deduplicates mesh/material/transform signatures, and constructs fresh mesh-filter/renderer-only objects from native references; no source object or gameplay component is instantiated or mutated. Scope, occupancy, tile effect, picker idle and current session are rechecked before placement. Native BoardPositionToWorld determines the chosen anchor, and only the editor-created root is removable. Bounds, parts, catalogue and placement counts are limited. Original assets are not packaged. Terrain is visual-only; movement flags are intentionally unchanged.
+
+Two source contracts fail before implementation and pass afterward. 138 development and 14 release checks pass. Windows compilation and in-game availability/mesh grouping/material rendering/rotation/placement/removal need user testing. If the catalogue is empty or contains inappropriate assemblies, the game log reports catalogue counts for further refinement.
 
 ## v0.6.67 magenta material correction
 

@@ -21,9 +21,14 @@ internal sealed class LevelEditor
     private readonly List<Enemy> props = new();
     private readonly List<Enemy> traps = new();
     private readonly List<Enemy> pois = new();
-    private bool showProps, showTraps, showPois;
-    private string PlacementKind => showPois ? "Interactable" : showTraps ? "Trap" : showProps ? "Prop" : "Enemy";
-    private string PlacementCategory => showPois ? "Interactables" : showTraps ? "Traps" : showProps ? "Props" : "Enemies";
+    private readonly List<Enemy> terrain = new();
+    private bool showProps, showTraps, showPois, showTerrain, terrainRefresh;
+    private int terrainRotation;
+    private string terrainCatalogStatus = "Select Terrain to inspect loaded scenery.";
+    private TerrainEditor.Placed terrainTarget;
+    private (Context Snapshot, TerrainEditor.Placed Target)? pendingTerrainRemoval;
+    private string PlacementKind => showTerrain ? "Terrain" : showPois ? "Interactable" : showTraps ? "Trap" : showProps ? "Prop" : "Enemy";
+    private string PlacementCategory => showTerrain ? "Terrain" : showPois ? "Interactables" : showTraps ? "Traps" : showProps ? "Props" : "Enemies";
     private readonly List<Enemy> matches = new();
     private readonly List<Enemy> forms = new();
     private bool showForms, startingFormsView;
@@ -88,12 +93,14 @@ internal sealed class LevelEditor
         internal readonly bool IsMonster, IsProp, IsTrap;
         internal readonly IntPtr TrapRegistryPointer, PoiStepPointer, PoiInteractionRegistryPointer;
         internal readonly object PoiLoot;
+        internal readonly TerrainEditor.Entry TerrainEntry;
         internal bool IsPoi => PoiStepPointer != IntPtr.Zero;
         internal Enemy(UObject definition, string name, string key, bool isMonster = false, bool isProp = false,
-            bool isTrap = false, IntPtr trapRegistryPointer = default, IntPtr poiStepPointer = default, object poiLoot = null, IntPtr poiInteractionRegistryPointer = default)
+            bool isTrap = false, IntPtr trapRegistryPointer = default, IntPtr poiStepPointer = default, object poiLoot = null, IntPtr poiInteractionRegistryPointer = default, TerrainEditor.Entry terrainEntry = null)
         {
             Definition = definition; Name = name; Key = key; IsMonster = isMonster; IsProp = isProp;
             IsTrap = isTrap; TrapRegistryPointer = trapRegistryPointer;
+            TerrainEntry = terrainEntry;
             PoiStepPointer = poiStepPointer; PoiLoot = poiLoot; PoiInteractionRegistryPointer = poiInteractionRegistryPointer;
         }
     }
@@ -102,7 +109,9 @@ internal sealed class LevelEditor
         internal readonly Context Snapshot;
         internal readonly TileCell Tile;
         internal readonly Enemy Enemy;
-        internal SpawnCommand(Context snapshot, TileCell tile, Enemy enemy) { Snapshot = snapshot; Tile = tile; Enemy = enemy; }
+        internal readonly int TerrainRotation;
+        internal SpawnCommand(Context snapshot, TileCell tile, Enemy enemy, int terrainRotation = 0)
+        { Snapshot = snapshot; Tile = tile; Enemy = enemy; TerrainRotation = terrainRotation; }
     }
 
     private sealed class RemovalTarget
@@ -135,11 +144,13 @@ internal sealed class LevelEditor
         selectedTile = null; selectedEnemy = null; menuMonsterKey = null; pending = null;
         pendingRemoval = null; removalTarget = null; mapMode = 0; mapPickRequested = false;
         ClearObjectSelection(); ClearWallSelection(); ObjectRelocator.Cancel();
-        enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); matches.Clear(); forms.Clear();
+        enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); terrain.Clear(); matches.Clear(); forms.Clear();
+        terrainTarget = null; pendingTerrainRemoval = null; terrainRefresh = false; terrainRotation = 0;
         pendingForm = null; heroTarget = null; HeroForms.Cancel();
         confirming = refresh = pan = false;
         panX = panY = enemyPage = 0;
-        filter = ""; showProps = showTraps = showPois = false;
+        filter = ""; showProps = showTraps = showPois = showTerrain = false;
+        terrainCatalogStatus = "Select Terrain to inspect loaded scenery.";
         poiCatalogStatus = "Refresh to inspect registered chests/fountains.";
         trapCatalogStatus = "Refresh to inspect registered traps/hazards.";
         status = "Refresh in a disposable local solo campaign.";
@@ -158,6 +169,7 @@ internal sealed class LevelEditor
 
     internal void Tick(bool enabled, bool heroView = false)
     {
+        try { TerrainEditor.Tick(); } catch (Exception ex) { log.LogWarning("BMF terrain cleanup: " + ex.GetBaseException().Message); }
         try { WallEditor.Tick(); } catch (Exception ex) { log.LogWarning("BMF wall cleanup: " + ex.GetBaseException().Message); }
         if (!enabled)
         {
@@ -181,10 +193,28 @@ internal sealed class LevelEditor
             var form = pendingForm;
             var edit = pendingObject;
             var wall = pendingWall; pendingWall = null;
+            var terrainRemoval = pendingTerrainRemoval; pendingTerrainRemoval = null;
             pendingObject = null;
             pendingForm = null;
             pending = null; // Never retry a submitted or rejected command.
             pendingRemoval = null;
+            if (terrainRemoval.HasValue)
+            {
+                try
+                {
+                    var request = terrainRemoval.Value;
+                    if (!showTerrain || !HouseRules.TryGetLevelEditorContext(out var terrainLive,out _) ||
+                        !request.Snapshot.SameSession(terrainLive) ||
+                        !HouseRules.TryGetLevelEditorPicker(terrainLive,out var terrainHandler,out _))
+                        throw new InvalidOperationException("Terrain removal session changed.");
+                    RequireMapIdle(terrainHandler);
+                    TerrainEditor.Remove(terrainLive,request.Target);
+                    terrainTarget = null;
+                    status = "Editor terrain removed.";
+                }
+                catch (Exception ex) { status = ex.GetBaseException().Message; }
+                return;
+            }
             if (command != null) { Spawn(command); return; }
             if (remove != null) { Remove(remove); return; }
             if (form != null) { TransformHero(form); return; }
@@ -262,6 +292,11 @@ internal sealed class LevelEditor
                     StartingFormMenu.Refresh();
                 }
                 return;
+            }
+            if (terrainRefresh)
+            {
+                terrainRefresh = false;
+                if (showTerrain && snapshot != null) ScanTerrain(snapshot);
             }
             if (refresh || pan)
             {
@@ -388,7 +423,7 @@ internal sealed class LevelEditor
         status = "Board snapshot ready. Select a tile.";
         if (full)
         {
-            selectedEnemy = null;
+            selectedEnemy = null; terrain.Clear();
             enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); matches.Clear(); forms.Clear(); enemyPage = 0;
             try
             {
@@ -422,6 +457,7 @@ internal sealed class LevelEditor
                     log.LogWarning("BMF level editor interactables: " + ex.GetBaseException());
                 }
             }
+            if (showTerrain) ScanTerrain(live);
         }
     }
 
@@ -1235,11 +1271,29 @@ internal sealed class LevelEditor
         log.LogInfo("BMF level editor: " + status + " Source: current HUD registry and loaded native classification config.");
         if (!showForms && propSkipped > 0) log.LogInfo("BMF level editor: " + propSkipped + " unreadable prop candidates.");
     }
+    private void ScanTerrain(Context live)
+    {
+        terrain.Clear();
+        try
+        {
+            foreach (var entry in TerrainEditor.Scan(live))
+                terrain.Add(new Enemy(entry.Source, entry.Name, entry.Key, terrainEntry: entry));
+            terrainCatalogStatus = terrain.Count + " loaded terrain models (visual only).";
+        }
+        catch (Exception ex)
+        {
+            terrainCatalogStatus = "Terrain catalogue unavailable: " + ex.GetBaseException().Message;
+            log.LogWarning("BMF " + terrainCatalogStatus);
+        }
+        ApplyFilter();
+        if (showTerrain) status = terrainCatalogStatus;
+    }
+
     private static int CompareEnemies(Enemy a, Enemy b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
     private void ApplyFilter()
     {
         matches.Clear();
-        foreach (var enemy in (showForms ? forms : showPois ? pois : showTraps ? traps : showProps ? props : enemies))
+        foreach (var enemy in (showForms ? forms : showTerrain ? terrain : showPois ? pois : showTraps ? traps : showProps ? props : enemies))
             if (enemy.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) || enemy.Key.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 matches.Add(enemy);
         enemyPage = 0;
@@ -1417,11 +1471,51 @@ internal sealed class LevelEditor
         }
     }
 
+    private void SpawnTerrain(SpawnCommand command)
+    {
+        try
+        {
+            if (!showTerrain || command.Enemy.TerrainEntry == null || !plugin.VerifiedGame ||
+                !HouseRules.TryGetLevelEditorContext(out var live,out _) || !command.Snapshot.SameSession(live) ||
+                !HouseRules.TryGetLevelEditorPicker(live,out var handler,out _))
+                throw new InvalidOperationException("Terrain placement session changed.");
+            RequireMapIdle(handler);
+            var board = new BoardReader(live);
+            var tile = board.Read(command.Tile.X,command.Tile.Y);
+            var point = board.Point(tile.X,tile.Y);
+            if (!tile.Available || TryGetTileEffectsAt(live,point))
+                throw new InvalidOperationException("Terrain needs a free tile without an effect.");
+            var anchor = TerrainEditor.BoardPositionToWorld(handler,point);
+            float spacing = 0f;
+            foreach (var offset in WallDirections)
+            {
+                long x=(long)tile.X+offset.X,y=(long)tile.Y+offset.Y;
+                if (x<int.MinValue || x>int.MaxValue || y<int.MinValue || y>int.MaxValue || !board.Read((int)x,(int)y).Exists) continue;
+                var next=TerrainEditor.BoardPositionToWorld(handler,board.Point((int)x,(int)y));
+                var delta=next-anchor;
+                spacing=new Vector3(delta.x,0f,delta.z).magnitude;
+                if (float.IsFinite(spacing) && spacing>0.01f) break;
+            }
+            var cameraRoot=Call(Get(handler,"cameraControlModel"),"get_ActiveCamera");
+            if (Call(cameraRoot,"get_Camera") is not Camera camera || camera==null)
+                throw new InvalidOperationException("Game camera unavailable.");
+            TerrainEditor.Place(live,command.Enemy.TerrainEntry,tile.X,tile.Y,anchor,spacing,command.TerrainRotation,camera);
+            selectedTile = null; confirming = false;
+            status = "Terrain placed (visual only). Select another tile.";
+        }
+        catch (Exception ex)
+        {
+            status = "Terrain rejected: " + ex.GetBaseException().Message;
+            log.LogInfo("BMF " + status);
+        }
+    }
+
     private void Spawn(SpawnCommand command)
     {
+        if (command.Enemy.TerrainEntry != null) { SpawnTerrain(command); return; }
         if (command.Enemy.IsTrap) { SpawnTrap(command); return; }
         if (command.Enemy.IsPoi) { SpawnPoi(command); return; }
-        if (showTraps || showPois) throw new InvalidOperationException("Placement category changed.");
+        if (showTraps || showPois || showTerrain) throw new InvalidOperationException("Placement category changed.");
         if (!plugin.VerifiedGame) throw new InvalidOperationException("Spawn rejected: unverified build.");
         if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason))
             throw new InvalidOperationException("Spawn rejected: " + reason);
@@ -1651,15 +1745,17 @@ internal sealed class LevelEditor
         if (snapshot == null || ((mode == 1 || mode == 3) && selectedEnemy == null)) return;
         if (mode == 3 && (!showForms || !plugin.HeroFormsEnabled)) return;
         mapMode = mode;
+        terrainTarget = null; pendingTerrainRemoval = null;
         selectedTile = null; removalTarget = null; confirming = false;
         pending = null; pendingRemoval = null; pendingForm = null; heroTarget = null; mapPickRequested = false; refresh = pan = false;
         ClearObjectSelection(); ClearWallSelection(); ObjectRelocator.Cancel();
-        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : mode == 6 ? "Select a tile or press Find valid wall." : "Middle-click an enemy, prop, trap, chest or healing fountain.";
+        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : mode == 6 ? "Select a tile or press Find valid wall." : showTerrain ? "Middle-click an editor terrain anchor tile." : "Middle-click an enemy, prop, trap, chest or healing fountain.";
     }
 
     private void EndMapTool()
     {
         mapMode = 0; mapPickRequested = false;
+        terrainTarget = null; pendingTerrainRemoval = null;
         ClearObjectSelection(); ClearWallSelection(); ObjectRelocator.Cancel();
         pending = null; pendingRemoval = null; removalTarget = null; pendingForm = null; heroTarget = null; HeroForms.Cancel();
         selectedTile = null; confirming = false;
@@ -1672,7 +1768,7 @@ internal sealed class LevelEditor
     private void PickMapTile()
     {
         selectedTile = null;
-        removalTarget = null; heroTarget = null;
+        terrainTarget = null; removalTarget = null; heroTarget = null;
         try
         {
             bool heroForm = mapMode == 3;
@@ -1717,12 +1813,19 @@ internal sealed class LevelEditor
             }
             else if (mapMode == 1)
             {
-                if (!tile.Available || (showTraps ? TryGetTileEffectsAt(live, reader.Point(tile.X, tile.Y)) :
+                if (!tile.Available || ((showTraps || showTerrain) ? TryGetTileEffectsAt(live, reader.Point(tile.X, tile.Y)) :
                     !reader.CanSpawnPieceOnPosition(reader.Point(tile.X, tile.Y))) ||
                     (showPois && TryGetTileEffectsAt(live, reader.Point(tile.X, tile.Y))))
                     throw new InvalidOperationException(showTraps ? "Trap needs a free tile without another effect." : "That tile is occupied or blocked.");
                 selectedTile = tile;
                 status = "Selected (" + tile.X + "," + tile.Y + "). Confirm placement.";
+            }
+            else if (mapMode == 2 && showTerrain)
+            {
+                terrainTarget = TerrainEditor.At(live,tile.X,tile.Y);
+                if (terrainTarget == null) throw new InvalidOperationException("No editor-placed terrain anchored here.");
+                selectedTile = tile;
+                status = "Terrain selected. Confirm terrain removal.";
             }
             else if (mapMode == 2)
             {
@@ -1779,7 +1882,7 @@ internal sealed class LevelEditor
         }
         catch (Exception ex)
         {
-            selectedTile = null; removalTarget = null; heroTarget = null;
+            selectedTile = null; terrainTarget = null; removalTarget = null; heroTarget = null;
             ClearObjectSelection();
             if (mapMode == 6) { wallTarget = null; wallChoices.Clear(); }
             status = ex.GetBaseException().Message;
@@ -1988,14 +2091,14 @@ internal sealed class LevelEditor
             if (mapMode == 6) return DrawWallGrid();
             float width = Math.Min(610f, Screen.width - 24f);
             float x = (Screen.width - width) * 0.5f, y = 10f;
-            var panel = new Rect(x, y, width, mapMode == 5 ? 180f : 152f);
+            var panel = new Rect(x, y, width, (mapMode == 5 || (mapMode == 1 && showTerrain)) ? 180f : 152f);
             GUI.Box(panel, mapMode == 1 ? ("BMF | Place " + PlacementKind.ToLowerInvariant() + " on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : mapMode == 5 ? "BMF | Edit objects" : "BMF | Remove from game map");
             bool formWaiting = mapMode == 3 && HeroForms.Waiting;
             bool ready = !mapPickRequested && pending == null && pendingRemoval == null && pendingForm == null && !formWaiting &&
-                !pendingObject.HasValue && pendingWall == null && ((mapMode != 5 && mapMode != 2 && mapMode != 6) || !ObjectRelocator.Waiting);
+                !pendingObject.HasValue && !pendingTerrainRemoval.HasValue && pendingWall == null && ((mapMode != 5 && mapMode != 2 && mapMode != 6) || !ObjectRelocator.Waiting);
             GUI.Label(new Rect(x + 12, y + 23, width - 24, 22), mapMode == 1 ?
                 PlacementKind + ": " + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : mapMode == 5 ? (objectTarget == null ? "Select a prop; POIs, traps and creatures are protected." :
-                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : "Enemies, props, hazards, chests and healing fountains.");
+                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : showTerrain ? "Remove only terrain placed by this editor." : "Enemies, props, hazards, chests and healing fountains.");
             GUI.Label(new Rect(x + 12, y + 45, width - 24, 22), selectedTile == null ?
                 "Middle-click a tile/piece on the 3D game board." : "Selected tile (" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             float half = (width - 30) * 0.5f;
@@ -2004,7 +2107,12 @@ internal sealed class LevelEditor
             if (ready && mapMode == 1 && selectedTile?.Available == true && selectedEnemy != null)
             {
                 if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), "Confirm placement"))
-                    pending = new SpawnCommand(snapshot, selectedTile, selectedEnemy);
+                    pending = new SpawnCommand(snapshot, selectedTile, selectedEnemy, terrainRotation);
+            }
+            else if (ready && mapMode == 2 && showTerrain && terrainTarget != null)
+            {
+                if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), "Confirm terrain removal"))
+                    pendingTerrainRemoval = (snapshot,terrainTarget);
             }
             else if (ready && mapMode == 2 && removalTarget != null)
             {
@@ -2037,7 +2145,10 @@ internal sealed class LevelEditor
             }
             else GUI.Label(new Rect(x + 18 + half, y + 72, half, 27), "Select an eligible target");
             GUI.Label(new Rect(x + 12, y + 102, width - 24, 25), mapMode == 3 && status.StartsWith("Hero form request submitted", StringComparison.Ordinal) ? HeroForms.Status : status);
-            GUI.Label(new Rect(x + 12, y + (mapMode == 5 ? 156 : 128), width - 24, 20), "Disposable local solo only | F10 cancels and closes");
+            if (mapMode == 1 && showTerrain && ready &&
+                GUI.Button(new Rect(x + 12,y + 128,width - 24,26),"Rotation: "+terrainRotation+" degrees (click to rotate)"))
+                terrainRotation = (terrainRotation + 90) % 360;
+            GUI.Label(new Rect(x + 12, y + ((mapMode == 5 || (mapMode == 1 && showTerrain)) ? 156 : 128), width - 24, 20), "Disposable local solo only | F10 cancels and closes");
             var e = Event.current;
             if (ready && e != null && e.type == EventType.MouseDown && e.button == 2 && !panel.Contains(e.mousePosition))
             {
@@ -2158,7 +2269,7 @@ internal sealed class LevelEditor
             { refresh = true; pan = confirming = false; pending = null; }
             if (Button(115, 15 + actionWidth, actionWidth - 3, "Place on map"))
             {
-                if (snapshot != null && selectedEnemy != null && !refresh && !pan)
+                if (snapshot != null && selectedEnemy != null && !refresh && !pan && !terrainRefresh)
                 { BeginMapTool(1); return; }
                 status = "Refresh and select a " + PlacementKind.ToLowerInvariant() + " first.";
             }
@@ -2185,13 +2296,14 @@ internal sealed class LevelEditor
             }
             if (Button(115, 15 + 5 * actionWidth, actionWidth - 3, PlacementCategory))
             {
-                if (showPois) { showPois = false; showTraps = false; showProps = false; }
+                if (showTerrain) { showTerrain = false; showPois = false; showTraps = false; showProps = false; }
+                else if (showPois) { showPois = false; showTraps = false; showProps = false; showTerrain = true; terrainRefresh = true; }
                 else if (showTraps) { showTraps = false; showProps = false; showPois = true; }
                 else if (showProps) { showProps = false; showTraps = true; }
                 else showProps = true;
                 selectedEnemy = null; selectedTile = null; pending = null; confirming = false;
                 ApplyFilter();
-                status = showPois ? poiCatalogStatus : showTraps ? trapCatalogStatus :
+                status = showTerrain ? terrainCatalogStatus : showPois ? poiCatalogStatus : showTraps ? trapCatalogStatus :
                     showProps ? props.Count + " destructible props available." : enemies.Count + " enemies available.";
             }
             if (snapshot == null)
@@ -2211,7 +2323,7 @@ internal sealed class LevelEditor
                     var tile = cells[col, row];
                     if (tile == null) continue;
                     if (GUI.Button(new Rect(x + 15 + col * cell, y + 168 + (WindowSize - 1 - row) * cell,
-                        cell - 1, cell - 1), ReferenceEquals(tile, selectedTile) ? "*" : tile.Symbol) && tile.Exists)
+                        cell - 1, cell - 1), ReferenceEquals(tile, selectedTile) ? "*" : showTerrain && TerrainEditor.At(snapshot,tile.X,tile.Y)!=null ? "T" : tile.Symbol) && tile.Exists)
                     { selectedTile = tile; confirming = false; pending = null; }
                 }
             var typed = GUI.TextField(new Rect(rx, y + 141, right, 24), filter, 100);
@@ -2229,15 +2341,30 @@ internal sealed class LevelEditor
             if (GUI.Button(new Rect(rx, y + footer - 25, 34, 24), "<")) enemyPage = Math.Max(0, enemyPage - 1);
             GUI.Label(new Rect(rx + 37, y + footer - 25, right - 75, 23), (enemyPage + 1) + "/" + pages + " | " + matches.Count);
             if (GUI.Button(new Rect(rx + right - 34, y + footer - 25, 34, 24), ">")) enemyPage = Math.Min(pages - 1, enemyPage + 1);
-            Label(footer - 2, selectedTile == null ? "Board " + sizeX + "x" + sizeY + " | origin (" + startX + "," + startY + ") | . free # blocked P piece" :
+            Label(footer - 2, selectedTile == null ? "Board " + sizeX + "x" + sizeY + " | origin (" + startX + "," + startY + ")" + (showTerrain ? " | T = placed terrain" : " | . free # blocked P piece") :
                 "(" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
-            Label(footer + 20, PlacementKind + ": " + (selectedEnemy?.Name ??
-                (showPois ? "select registered chest or fountain" : showTraps ? "select registered native trap/hazard" : showProps ? "select registered 1x1 destructible prop" : "select registered 1x1 enemy from list")));
-            if (selectedTile?.Available == true && selectedEnemy != null && !refresh && !pan && pending == null)
+            if (showTerrain)
             {
-                if (Button(footer + 42, 15, inner, confirming ? (showPois ? "Confirm interactable spawn (local solo)" : showTraps ? "Confirm trap spawn (local solo)" : showProps ? "Confirm prop spawn (local solo)" : "Confirm enemy spawn (local solo)") : (showPois ? "Place selected interactable" : showTraps ? "Place selected trap" : showProps ? "Place selected prop" : "Place selected enemy")))
+                GUI.Label(new Rect(x + 15,y + footer + 20,inner-128,22),"Terrain (visual): "+(selectedEnemy?.Name ?? "choose a loaded model"));
+                if (Button(footer + 20,15+inner-125,125,"Rotate "+terrainRotation+" deg"))
+                { terrainRotation=(terrainRotation+90)%360; confirming=false; }
+            }
+            else Label(footer + 20, PlacementKind + ": " + (selectedEnemy?.Name ??
+                (showPois ? "select registered chest or fountain" : showTraps ? "select registered native trap/hazard" : showProps ? "select registered 1x1 destructible prop" : "select registered 1x1 enemy from list")));
+            var placedTerrain = showTerrain && selectedTile != null ? TerrainEditor.At(snapshot,selectedTile.X,selectedTile.Y) : null;
+            if (placedTerrain != null && !refresh && !pan && !pendingTerrainRemoval.HasValue)
+            {
+                if (Button(footer + 42,15,inner,confirming ? "Confirm terrain removal" : "Remove placed terrain"))
                 {
-                    if (confirming) { pending = new SpawnCommand(snapshot, selectedTile, selectedEnemy); confirming = false; }
+                    if (confirming) { pendingTerrainRemoval=(snapshot,placedTerrain); confirming=false; }
+                    else confirming=true;
+                }
+            }
+            else if (selectedTile?.Available == true && selectedEnemy != null && !refresh && !pan && pending == null)
+            {
+                if (Button(footer + 42, 15, inner, confirming ? (showTerrain ? "Confirm terrain placement (visual only)" : showPois ? "Confirm interactable spawn (local solo)" : showTraps ? "Confirm trap spawn (local solo)" : showProps ? "Confirm prop spawn (local solo)" : "Confirm enemy spawn (local solo)") : (showTerrain ? "Place selected terrain" : showPois ? "Place selected interactable" : showTraps ? "Place selected trap" : showProps ? "Place selected prop" : "Place selected enemy")))
+                {
+                    if (confirming) { pending = new SpawnCommand(snapshot, selectedTile, selectedEnemy, terrainRotation); confirming = false; }
                     else confirming = true;
                 }
             }

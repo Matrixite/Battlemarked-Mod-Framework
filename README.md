@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.67-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.68-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.68 — Native terrain scenery catalogue (experimental)
+
+In a verified disposable local solo board, open the Level Editor, refresh, then cycle the placement category through Enemies, Props, Traps and Interactables to **Terrain**. The list discovers currently loaded static scenery assemblies by game object names and groups their mesh renderers under the named terrain root. It includes eligible loaded rocks, trees, walls, pillars, ruins, floor sections and other scenery when available; the actual list depends on the loaded level and assets. Each entry preserves the original native mesh/material references and relative transforms. It does not distribute any game assets or instantiate their scripts.
+
+Choose a model, click Rotate to change its orientation in 90-degree increments, and select a free tile on the grid or use Place on map and middle-click a free tile. Confirm placement. In Terrain mode, a placed anchor is marked T; select it and Confirm terrain removal, or use Remove on map at the anchor. Original scenery remains protected. Copies are session-local, limited to bounded assemblies of at most eight tile widths and 32 renderers. This is decorative terrain: no new tiles, collision, pathfinding, fog or gameplay scripts are added; do not expect save/load persistence.
 
 ## v0.6.67 — Fix pink editor wall rendering
 
