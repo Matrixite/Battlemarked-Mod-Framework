@@ -47,6 +47,8 @@ internal sealed class LevelEditor
     private (RemovalTarget Target, TileCell Destination)? pendingObject;
     private TileCell wallSource;
     private WallEditor.Edge wallTarget, pendingWall;
+    private (int X, int Y)? wallGridPick;
+    private bool wallRefreshAfterEdit;
     // 0 = full editor, 1 = placement, 2 = piece removal, 3 = hero form, 5 = edit props, 6 = edit walls.
     private int mapMode;
     private bool mapPickRequested;
@@ -187,15 +189,44 @@ internal sealed class LevelEditor
             if (wall != null)
             {
                 ClearWallSelection();
-                if (mapMode != 6 || !HouseRules.TryGetLevelEditorContext(out var wallLive, out _) || !snapshot.SameSession(wallLive) ||
-                    !HouseRules.TryGetLevelEditorPicker(wallLive, out var wallHandler, out _))
-                    throw new InvalidOperationException("Wall edit session changed; refresh.");
-                RequireMapIdle(wallHandler);
-                status = ObjectRelocator.QueueWall(wallLive, wall);
+                try
+                {
+                    if (mapMode != 6 || snapshot == null || !HouseRules.TryGetLevelEditorContext(out var wallLive, out _) || !snapshot.SameSession(wallLive) ||
+                        !HouseRules.TryGetLevelEditorPicker(wallLive, out var wallHandler, out _))
+                        throw new InvalidOperationException("Wall edit session changed; refresh.");
+                    RequireMapIdle(wallHandler);
+                    status = ObjectRelocator.QueueWall(wallLive, wall);
+                    wallRefreshAfterEdit = true;
+                }
+                catch (Exception ex)
+                {
+                    status = "Wall edit rejected: " + ex.GetBaseException().Message;
+                    log.LogInfo("BMF " + status);
+                }
                 return;
             }
             if (mapMode != 0)
             {
+                if (mapMode == 6)
+                {
+                    if (wallRefreshAfterEdit && !ObjectRelocator.Waiting)
+                    {
+                        wallRefreshAfterEdit = false;
+                        status = ObjectRelocator.Status;
+                        RefreshWallGrid(0, 0);
+                    }
+                    if (pan)
+                    {
+                        pan = false;
+                        RefreshWallGrid(panX, panY);
+                    }
+                    if (wallGridPick.HasValue)
+                    {
+                        var pick = wallGridPick.Value;
+                        wallGridPick = null;
+                        PickWallGridTile(pick.X, pick.Y);
+                    }
+                }
                 if (mapPickRequested)
                 {
                     mapPickRequested = false;
@@ -1446,7 +1477,79 @@ internal sealed class LevelEditor
             throw new InvalidOperationException("Release the currently grabbed piece first.");
     }
 
-    private void ClearWallSelection() { wallSource = null; wallTarget = null; pendingWall = null; }
+    private void ClearWallSelection()
+    {
+        wallSource = null; wallTarget = null; pendingWall = null;
+        wallGridPick = null; wallRefreshAfterEdit = false;
+    }
+
+    private static bool WallGridAdjacent(TileCell a, TileCell b) => a != null && b != null &&
+        Math.Abs((long)a.X - b.X) + Math.Abs((long)a.Y - b.Y) == 1;
+
+    // Both picking methods use the same live edge validation. A distant click
+    // changes the anchor; adjacent clicks and the direction buttons choose its side.
+    private void SelectWallTile(Context live, TileCell tile)
+    {
+        if (!ObjectRelocator.WallReady) throw new InvalidOperationException("Native wall editing unavailable.");
+        wallTarget = null;
+        if (!tile.Available) throw new InvalidOperationException("Select a free walkable tile.");
+        if (!WallGridAdjacent(wallSource, tile))
+        {
+            wallSource = tile;
+            status = "Choose a highlighted neighbour or a direction.";
+        }
+        else
+        {
+            wallTarget = WallEditor.Prepare(live, wallSource.X, wallSource.Y, tile.X, tile.Y);
+            status = wallTarget.Remove ? "Editor wall selected. Confirm removal." : "Free edge selected. Confirm placement.";
+        }
+        selectedTile = tile;
+    }
+
+    private void QueueWallGridTile(long x, long y)
+    {
+        if (x < int.MinValue || x > int.MaxValue || y < int.MinValue || y > int.MaxValue) return;
+        wallGridPick = ((int)x, (int)y);
+    }
+
+    private void PickWallGridTile(int x, int y)
+    {
+        wallTarget = null;
+        try
+        {
+            if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason) || snapshot == null || !snapshot.SameSession(live))
+                throw new InvalidOperationException("Wall editor session changed: " + reason);
+            if (!HouseRules.TryGetLevelEditorPicker(live, out var handler, out reason))
+                throw new InvalidOperationException(reason);
+            RequireMapIdle(handler);
+            var tile = new BoardReader(live).Read(x, y);
+            SelectWallTile(live, tile);
+            if (x < startX || y < startY || (long)x >= (long)startX + WindowSize || (long)y >= (long)startY + WindowSize)
+                RefreshWallGrid((long)x - startX - WindowSize / 2, (long)y - startY - WindowSize / 2);
+        }
+        catch (Exception ex)
+        {
+            wallTarget = null;
+            status = ex.GetBaseException().Message;
+            log.LogInfo("BMF wall grid pick: " + status);
+        }
+    }
+
+    private void RefreshWallGrid(long dx, long dy)
+    {
+        if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason) || snapshot == null || !snapshot.SameSession(live))
+            throw new InvalidOperationException("Wall editor session changed: " + reason);
+        var reader = new BoardReader(live);
+        minX = reader.MinX; minY = reader.MinY; sizeX = reader.SizeX; sizeY = reader.SizeY;
+        startX = ClampStart((long)startX + dx, minX, sizeX);
+        startY = ClampStart((long)startY + dy, minY, sizeY);
+        var result = new TileCell[WindowSize, WindowSize];
+        for (int row = 0; row < WindowSize && (long)startY + row < (long)minY + sizeY; row++)
+            for (int col = 0; col < WindowSize && (long)startX + col < (long)minX + sizeX; col++)
+                result[col, row] = reader.Read(startX + col, startY + row);
+        cells = result;
+        snapshot = live;
+    }
 
     private void BeginMapTool(int mode)
     {
@@ -1456,7 +1559,7 @@ internal sealed class LevelEditor
         selectedTile = null; removalTarget = null; confirming = false;
         pending = null; pendingRemoval = null; pendingForm = null; heroTarget = null; mapPickRequested = false; refresh = pan = false;
         ClearObjectSelection(); ClearWallSelection(); ObjectRelocator.Cancel();
-        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : mode == 6 ? "Middle-click the first of two adjacent free tiles." : "Middle-click an enemy, prop, trap, chest or healing fountain.";
+        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : mode == 6 ? "Click a free tile on the grid or middle-click the board." : "Middle-click an enemy, prop, trap, chest or healing fountain.";
     }
 
     private void EndMapTool()
@@ -1513,20 +1616,9 @@ internal sealed class LevelEditor
             if (!tile.Exists) throw new InvalidOperationException("No live tile at that point.");
             if (mapMode == 6)
             {
-                if (!ObjectRelocator.WallReady) throw new InvalidOperationException("Native wall editing unavailable.");
-                if (wallSource == null || wallTarget != null)
-                {
-                    ClearWallSelection();
-                    if (!tile.Available) throw new InvalidOperationException("Select a free walkable tile.");
-                    wallSource = tile; wallTarget = null;
-                    status = "Middle-click an adjacent free tile.";
-                }
-                else
-                {
-                    wallTarget = WallEditor.Prepare(live, wallSource.X, wallSource.Y, tile.X, tile.Y);
-                    status = wallTarget.Remove ? "Editor wall selected. Confirm removal." : "Free edge selected. Confirm placement.";
-                }
-                selectedTile = tile;
+                SelectWallTile(live, tile);
+                if (tile.X < startX || tile.Y < startY || (long)tile.X >= (long)startX + WindowSize || (long)tile.Y >= (long)startY + WindowSize)
+                    RefreshWallGrid((long)tile.X - startX - WindowSize / 2, (long)tile.Y - startY - WindowSize / 2);
             }
             else if (mapMode == 1)
             {
@@ -1798,16 +1890,17 @@ internal sealed class LevelEditor
         if (mapMode == 3 && !plugin.HeroFormsEnabled) { EndMapTool(); return false; }
         try
         {
+            if (mapMode == 6) return DrawWallGrid();
             float width = Math.Min(610f, Screen.width - 24f);
             float x = (Screen.width - width) * 0.5f, y = 10f;
             var panel = new Rect(x, y, width, mapMode == 5 ? 180f : 152f);
-            GUI.Box(panel, mapMode == 1 ? ("BMF | Place " + PlacementKind.ToLowerInvariant() + " on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : mapMode == 5 ? "BMF | Edit objects" : mapMode == 6 ? "BMF | Edit walls (experimental)" : "BMF | Remove from game map");
+            GUI.Box(panel, mapMode == 1 ? ("BMF | Place " + PlacementKind.ToLowerInvariant() + " on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : mapMode == 5 ? "BMF | Edit objects" : "BMF | Remove from game map");
             bool formWaiting = mapMode == 3 && HeroForms.Waiting;
             bool ready = !mapPickRequested && pending == null && pendingRemoval == null && pendingForm == null && !formWaiting &&
                 !pendingObject.HasValue && pendingWall == null && ((mapMode != 5 && mapMode != 2 && mapMode != 6) || !ObjectRelocator.Waiting);
             GUI.Label(new Rect(x + 12, y + 23, width - 24, 22), mapMode == 1 ?
                 PlacementKind + ": " + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : mapMode == 5 ? (objectTarget == null ? "Select a prop; POIs, traps and creatures are protected." :
-                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : mapMode == 6 ? (wallSource == null ? "Select two adjacent free tiles; original walls protected." : "First tile: (" + wallSource.X + "," + wallSource.Y + ")") : "Enemies, props, hazards, chests and healing fountains.");
+                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : "Enemies, props, hazards, chests and healing fountains.");
             GUI.Label(new Rect(x + 12, y + 45, width - 24, 22), selectedTile == null ?
                 "Middle-click a tile/piece on the 3D game board." : "Selected tile (" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             float half = (width - 30) * 0.5f;
@@ -1842,11 +1935,6 @@ internal sealed class LevelEditor
                 }
                 else GUI.Label(new Rect(x + 12, y + 128, width - 24, 26), "Native deletion unavailable");
             }
-            else if (ready && mapMode == 6 && wallTarget != null && ObjectRelocator.WallReady)
-            {
-                if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), wallTarget.Remove ? "Confirm wall removal" : "Confirm wall placement"))
-                    pendingWall = wallTarget;
-            }
             else if (ready && mapMode == 3 && heroTarget != null && selectedEnemy != null)
             {
                 if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), "Confirm hero form"))
@@ -1872,6 +1960,80 @@ internal sealed class LevelEditor
             log.LogWarning("BMF level editor toolbar: " + ex.GetBaseException());
             return false;
         }
+    }
+
+    // Large left-side grid keeps the 3D board visible to its right. A single
+    // anchor click plus direction is sufficient, even across a grid page boundary.
+    private bool DrawWallGrid()
+    {
+        const float x = 10f, y = 10f;
+        float cell = Math.Max(14f, Math.Min(49f, Math.Min((Screen.width - 70f) / WindowSize, (Screen.height - 282f) / WindowSize)));
+        float width = Math.Max(300f, cell * WindowSize + 58f);
+        float gridTop = y + 90f, gridLeft = x + 35f;
+        float bottom = gridTop + WindowSize * cell + 7f;
+        var panel = new Rect(x, y, width, bottom - y + 168f);
+        GUI.Box(panel, "BMF | Edit walls");
+        GUI.Label(new Rect(x + 10, y + 23, width - 20, 22), "Click a free tile, then choose a side or highlighted neighbour.");
+        bool ready = !mapPickRequested && !wallGridPick.HasValue && !pan && pendingWall == null && !ObjectRelocator.Waiting;
+        float quarter = (width - 20) / 4f;
+        if (ready && GUI.Button(new Rect(x + 10, y + 46, quarter - 2, 22), "Grid left")) QueuePan(-4, 0);
+        if (ready && GUI.Button(new Rect(x + 10 + quarter, y + 46, quarter - 2, 22), "Grid right")) QueuePan(4, 0);
+        if (ready && GUI.Button(new Rect(x + 10 + 2 * quarter, y + 46, quarter - 2, 22), "Grid down")) QueuePan(0, -4);
+        if (ready && GUI.Button(new Rect(x + 10 + 3 * quarter, y + 46, quarter - 2, 22), "Grid up")) QueuePan(0, 4);
+        for (int col = 0; col < WindowSize; col++)
+            GUI.Label(new Rect(gridLeft + col * cell, gridTop - 20, cell, 20), ((long)startX + col).ToString());
+        for (int row = 0; row < WindowSize; row++)
+        {
+            float top = gridTop + (WindowSize - 1 - row) * cell;
+            GUI.Label(new Rect(x + 5, top, 30, cell), ((long)startY + row).ToString());
+            for (int col = 0; col < WindowSize; col++)
+            {
+                var tile = cells[col, row];
+                if (tile == null || !tile.Exists) continue;
+                bool anchor = wallSource != null && tile.X == wallSource.X && tile.Y == wallSource.Y;
+                bool neighbour = WallGridAdjacent(wallSource, tile);
+                bool target = wallTarget != null && !anchor &&
+                    ((tile.X == wallTarget.X && tile.Y == wallTarget.Y) || (tile.X == wallTarget.ToX && tile.Y == wallTarget.ToY));
+                var oldColor = GUI.backgroundColor;
+                try
+                {
+                    GUI.backgroundColor = anchor ? new Color(0.3f, 0.65f, 1f, 1f) : target ? new Color(1f, 0.65f, 0.2f, 1f) :
+                        neighbour && tile.Available ? new Color(0.4f, 1f, 0.5f, 1f) : oldColor;
+                    if (GUI.Button(new Rect(gridLeft + col * cell, top, cell - 2, cell - 2),
+                        anchor ? "A" : target ? "B" : neighbour && tile.Available ? "+" : tile.Symbol) && ready && tile.Available)
+                        QueueWallGridTile(tile.X, tile.Y);
+                }
+                finally { GUI.backgroundColor = oldColor; }
+            }
+        }
+        GUI.Label(new Rect(x + 10, bottom, width - 20, 22), "Grid origin (" + startX + "," + startY + ") | . free  # blocked  P piece");
+        GUI.Label(new Rect(x + 10, bottom + 22, width - 20, 22), wallSource == null ? "A = first tile; + = adjacent free tile" :
+            "A (" + wallSource.X + "," + wallSource.Y + ") | " + (wallTarget == null ? "Choose a side:" : wallTarget.Remove ? "Remove selected wall" : "Place selected wall"));
+        if (wallSource != null && ready)
+        {
+            if (GUI.Button(new Rect(x + 10, bottom + 44, quarter - 2, 26), "North (+Y)")) QueueWallGridTile(wallSource.X, (long)wallSource.Y + 1);
+            if (GUI.Button(new Rect(x + 10 + quarter, bottom + 44, quarter - 2, 26), "South (-Y)")) QueueWallGridTile(wallSource.X, (long)wallSource.Y - 1);
+            if (GUI.Button(new Rect(x + 10 + 2 * quarter, bottom + 44, quarter - 2, 26), "West (-X)")) QueueWallGridTile((long)wallSource.X - 1, wallSource.Y);
+            if (GUI.Button(new Rect(x + 10 + 3 * quarter, bottom + 44, quarter - 2, 26), "East (+X)")) QueueWallGridTile((long)wallSource.X + 1, wallSource.Y);
+        }
+        float half = (width - 22) / 2f;
+        if (ready && GUI.Button(new Rect(x + 10, bottom + 73, half, 26), "Clear selection"))
+        { ClearWallSelection(); selectedTile = null; status = "Select a free tile."; }
+        if (ready && wallTarget != null && ObjectRelocator.WallReady &&
+            GUI.Button(new Rect(x + 12 + half, bottom + 73, half, 26), wallTarget.Remove ? "Confirm wall removal" : "Confirm wall placement"))
+            pendingWall = wallTarget;
+        GUI.Label(new Rect(x + 10, bottom + 101, width - 20, 22), status);
+        if (ready && GUI.Button(new Rect(x + 10, bottom + 125, half, 26), "Refresh grid")) QueuePan(0, 0);
+        if (GUI.Button(new Rect(x + 12 + half, bottom + 125, half, 26), "Back to editor / cancel"))
+        { EndMapTool(); return true; }
+        var e = Event.current;
+        if (ready && e != null && e.type == EventType.MouseDown && e.button == 2 && !panel.Contains(e.mousePosition))
+        {
+            mapClickX = e.mousePosition.x; mapClickY = e.mousePosition.y;
+            mapPickRequested = true; status = "Resolving live board tile...";
+            e.Use();
+        }
+        return true;
     }
 
     internal void Draw(float x, float y, float width, float height)
@@ -1905,7 +2067,13 @@ internal sealed class LevelEditor
             }
             if (Button(115, 15 + 4 * actionWidth, actionWidth - 3, "Edit walls"))
             {
-                if (snapshot != null && !refresh && !pan && ObjectRelocator.WallReady) { BeginMapTool(6); return; }
+                if (snapshot != null && !refresh && !pan && ObjectRelocator.WallReady)
+                {
+                    var anchor = selectedTile;
+                    BeginMapTool(6);
+                    if (anchor?.Available == true) QueueWallGridTile(anchor.X, anchor.Y);
+                    return;
+                }
                 status = ObjectRelocator.WallReady ? "Refresh the current solo board first." : "Native wall editing unavailable.";
             }
             if (Button(115, 15 + 5 * actionWidth, actionWidth - 3, PlacementCategory))

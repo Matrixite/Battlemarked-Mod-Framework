@@ -18,3 +18,21 @@ class WallEditorTests(unittest.TestCase):
         s = (SRC / 'WallEditor.cs').read_text()
         for token in ('CreatePrimitive','SameSession','UObject.Destroy','BoardPositionToWorld'):
             self.assertIn(token,s)
+
+    def test_large_grid_and_one_click_direction_choices(self):
+        s = (SRC / 'LevelEditor.cs').read_text()
+        for token in ('DrawWallGrid()', 'QueueWallGridTile', 'RefreshWallGrid', 'SelectWallTile',
+                      '"North (+Y)"', '"South (-Y)"', '"West (-X)"', '"East (+X)"',
+                      '"Clear selection"', 'WallGridAdjacent', 'wallGridPick'):
+            self.assertIn(token, s)
+        self.assertIn('if (mapMode == 6) return DrawWallGrid();', s)
+        self.assertIn('WallEditor.Prepare(live, wallSource.X, wallSource.Y, tile.X, tile.Y)', s)
+        self.assertIn('ObjectRelocator.QueueWall(wallLive, wall)', s)
+
+    def test_grid_pick_is_deferred_and_checks_live_session(self):
+        s = (SRC / 'LevelEditor.cs').read_text()
+        start = s.index('private void PickWallGridTile(')
+        body = s[start:s.index('private void RefreshWallGrid(', start)]
+        for token in ('TryGetLevelEditorContext', 'snapshot.SameSession(live)', 'RequireMapIdle', 'new BoardReader(live)', 'SelectWallTile'):
+            self.assertIn(token, body)
+        self.assertIn('wallGridPick = null', s)

@@ -1,4 +1,10 @@
-# v0.6.63-alpha validation
+# v0.6.64-alpha validation
+
+## v0.6.64 wall selection usability
+
+The wall tool uses a dedicated enlarged 8-by-8 grid with a first-tile anchor, highlighted neighbours, directional controls, overlapping four-tile panning and a manual refresh. The optional native middle-click picker and grid picks share the same live edge preparation; grid coordinates are queued on GUI input and resolved on the main-thread tick with the unchanged verified local session and idle picker checks. The confirmed request still uses ObjectRelocator.QueueWall and revalidates the view and simulation. The wall mutation code is unchanged.
+
+Two new source contracts fail before the change and pass afterward. All 132 development and 14 release checks pass. Windows compilation and gameplay remain unverified. Test grid-only placement/removal, one board click plus a direction, panning and clearing, occupied or protected tiles, and cancelling before confirmation.
 
 ## v0.6.63 wall-edge editing
 

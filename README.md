@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.63-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.64-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.64 — Easier wall selection
+
+**Edit walls** now opens a larger left-side tile grid with coordinates, overlapping grid navigation and colour-coded selection. Left-click a free tile (A), then click a highlighted adjacent tile (+) or choose North, South, West or East using the direction buttons. The second tile (B) and placement/removal confirmation appear after successful live validation. Alternatively middle-click just one tile on the 3D board; the grid scrolls to it if necessary, and the direction buttons choose its side. Refresh grid updates occupancy without resetting the grid origin; Clear selection lets you choose another anchor.
+
+The native wall mutation, protection and session/confirmation requirements are unchanged. Original authored walls remain protected; use a disposable local solo campaign. Live Windows testing is pending.
 
 ## v0.6.63 — Experimental wall placement and removal
 
