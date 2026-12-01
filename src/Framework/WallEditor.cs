@@ -98,13 +98,24 @@ internal static class WallEditor
         Validate(c,edge);
         return edge;
     }
+    // Shared by the read-only selection UI and authoritative mutation checks.
+    internal static bool SameHeight(float first, float second) =>
+        float.IsFinite(first) && float.IsFinite(second) && Math.Abs(first-second)<=0.001f;
+
+    internal static bool TryPrepare(LevelEditor.Context c, int x,int y,int toX,int toY, out Edge edge)
+    {
+        edge=null;
+        try { edge=Prepare(c,x,y,toX,toY); return true; }
+        catch (InvalidOperationException) { return false; }
+    }
+
     internal static void Validate(LevelEditor.Context c, Edge e)
     {
         if (!Ready || Math.Abs((long)e.X-e.ToX)+Math.Abs((long)e.Y-e.ToY)!=1)
             throw new InvalidOperationException("Invalid wall edge.");
         float h1=CheckTile(c,e.X,e.Y), h2=CheckTile(c,e.ToX,e.ToY);
-        if (!float.IsFinite(h1) || !float.IsFinite(h2) || Math.Abs(h1-h2)>0.001f)
-            throw new InvalidOperationException("Select adjacent tiles at the same height.");
+        if (!SameHeight(h1,h2))
+            throw new InvalidOperationException("Tile heights differ (" + h1.ToString("R") + " / " + h2.ToString("R") + ").");
         var (a,b)=Masks(e);
         bool first=(Flags(c,e.X,e.Y)&a)!=0, second=(Flags(c,e.ToX,e.ToY)&b)!=0;
         if (e.Remove != walls.ContainsKey(e.Key) || first!=e.Remove || second!=e.Remove ||

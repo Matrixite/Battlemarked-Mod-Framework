@@ -1,4 +1,10 @@
-# v0.6.64-alpha validation
+# v0.6.65-alpha validation
+
+## v0.6.65 eligible wall selection
+
+User reported repeated same-height rejection in v0.6.64. The earlier UI highlighted any free orthogonal neighbour before checking elevation or protected flags. The new selection builds four fully prevalidated native edge candidates on the main-thread tick with the same height predicate as authoritative validation. The grid shows native heights, disables invalid sides, auto-selects a sole valid edge, and offers a bounded current-page search. Search recaptures the board and logs free-pair and same-height-pair counts when no edge is eligible. Confirmation and the existing native simulation request remain mandatory.
+
+One new source regression failed before implementation and passes afterward; 133 development and 14 release checks pass. Windows compilation and live placement remain unverified. Test varying elevations, no valid edges, one/multiple valid edges, automatic search, protection, panning and explicit confirmation. The height threshold is unchanged.
 
 ## v0.6.64 wall selection usability
 

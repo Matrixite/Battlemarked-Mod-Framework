@@ -36,3 +36,16 @@ class WallEditorTests(unittest.TestCase):
         for token in ('TryGetLevelEditorContext', 'snapshot.SameSession(live)', 'RequireMapIdle', 'new BoardReader(live)', 'SelectWallTile'):
             self.assertIn(token, body)
         self.assertIn('wallGridPick = null', s)
+
+    def test_wall_choices_are_prevalidated_and_auto_find_requires_confirmation(self):
+        s = (SRC / 'LevelEditor.cs').read_text()
+        for token in ('wallChoices', 'BuildWallChoices', 'FindValidWall', '"Find valid wall"',
+                      'TryPrepare', 'Height', 'wallFindRequested', 'pendingWall = wallTarget'):
+            self.assertIn(token, s)
+        draw = s[s.index('private bool DrawWallGrid()'):s.index('internal void Draw(float x')]
+        self.assertIn('wallChoices.TryGetValue', draw)
+        self.assertNotIn('WallEditor.Prepare(', draw)
+        self.assertIn('wallFindRequested = true', draw)
+        w = (SRC / 'WallEditor.cs').read_text()
+        self.assertIn('TryPrepare', w)
+        self.assertIn('Validate(c,edge)', w)

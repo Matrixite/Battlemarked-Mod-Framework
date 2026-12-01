@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.64-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.65-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.65 — Automatically find eligible wall edges
+
+**Edit walls** now displays the native tile heights and validates all four sides of the selected tile before highlighting them. Green + and - indicate eligible placement and removal respectively; red X indicates an unavailable adjacent tile. Only eligible direction buttons are actionable. If a tile has exactly one valid side, it is automatically selected. Alternatively press **Find valid wall** to select an eligible edge in the visible grid, then confirm the indicated placement or removal. Pan and retry if the current grid has no eligible edge.
+
+Same-height, occupancy, protected scenery, door/stair and native movement validation remain enforced in the confirmed request. Selection never changes the game board. This is not support for placing walls between different elevations.
 
 ## v0.6.64 — Easier wall selection
 
