@@ -1,0 +1,20 @@
+from pathlib import Path
+import unittest
+SRC = Path(__file__).resolve().parents[2] / 'src' / 'Framework'
+class WallEditorTests(unittest.TestCase):
+    def test_edge_selection_and_confirmation(self):
+        s = (SRC / 'LevelEditor.cs').read_text()
+        for token in ('"Edit walls"', 'BeginMapTool(6)', 'wallSource', 'wallTarget', '"Confirm wall placement"', '"Confirm wall removal"', 'ObjectRelocator.QueueWall'):
+            self.assertIn(token,s)
+    def test_native_bidirectional_flags_and_rollback(self):
+        s = (SRC / 'WallEditor.cs').read_text()
+        for token in ('WallNorth','WallSouth','WallEast','WallWest','SetTileFlag','UnsetTileFlag','WallInTheWayOfMove','Validate(live, edge)','Validate(simulation, edge)','Rollback','authored walls','Math.Abs','TileExist','TryGetPieceAtPoint'):
+            self.assertIn(token,s)
+    def test_dispatch_and_visual_lifetime(self):
+        s = (SRC / 'ObjectRelocator.cs').read_text()
+        for token in ('QueueWall','WallEditor.Apply(live, simulation, command.Wall)','bmf-wall-edit-','WallEditor.Stop()'):
+            self.assertIn(token,s)
+        self.assertEqual(s.count('send.Invoke'),1)
+        s = (SRC / 'WallEditor.cs').read_text()
+        for token in ('CreatePrimitive','SameSession','UObject.Destroy','BoardPositionToWorld'):
+            self.assertIn(token,s)

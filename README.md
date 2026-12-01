@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.62-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.63-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.63 — Experimental wall placement and removal
+
+In a disposable verified local solo game, open Developer Mode > Level Editor, Refresh, then **Edit walls**. Middle-click two empty, orthogonally adjacent tiles at equal height, and select **Confirm wall placement**. The editor adds paired native directional wall flags to both the simulation and displayed board, verifies the native movement-edge query in both directions, and displays a simple wall panel. To remove a wall placed by this editor in the current session, select the same two tiles and **Confirm wall removal**. No damage or prop spawning is involved.
+
+Existing authored scenery and walls are protected because their meshes are baked into the level. Doors, stairs, occupied tiles and tile effects are excluded. Line-of-sight/fog refresh, native pathfinding caches, visual scale and save/load behavior need live testing; do not save over a campaign you want to keep. This is not an authored wall or door editor yet. Existing object editing and the core-only automatic updater are unchanged.
 
 ## v0.6.62 — Automatic updater builds framework only
 

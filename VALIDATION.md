@@ -1,4 +1,10 @@
-# v0.6.62-alpha validation
+# v0.6.63-alpha validation
+
+## v0.6.63 wall-edge editing
+
+The supplied v39 metadata and native disassembly identify TileSetHelpers.SetTileFlag/UnsetTileFlag at 0x18229e570/0x18229ec00 and WallInTheWayOfMove at 0x18229ecc0. Directions: positive X = East (4), negative X = West (8), positive Y = North (1), negative Y = South (2). The editor requires both edge flags to agree, validates current view and authoritative simulation state and the two directions of the native query, and attempts rollback of both copies on failure. A generated collider-free panel is used instead of changing level-authored meshes. The native debug request is consumed only for its confirmed unique token and a verified empty native coroutine is required before mutation. Same-session ownership protects original walls from removal.
+
+Three new source regression contracts fail before implementation and pass afterward; 130 development and 14 release checks pass. The Windows SDK and game are not available here. Live checks: install v0.6.63; place a wall between two empty same-height tiles; attempt movement across the edge in both directions, including after another turn; remove it and confirm movement is restored. Check original walls and door/stair/occupied edges are protected, visual positioning, normal object tools, stage transition and fog behavior. Persistence and visibility cache invalidation are unverified; use disposable saves.
 
 ## v0.6.62 automatic update interruption
 

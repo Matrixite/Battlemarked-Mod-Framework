@@ -29,6 +29,8 @@ internal static class ObjectRelocator
     private static Type animationType, hierarchyType;
     private static object direct, noCorrection;
     private static Command pending;
+    private static ConstructorInfo emptyListCtor;
+    private static MethodInfo emptyEnumerator;
     internal static string Status { get; private set; } = "Native object editor unavailable.";
     private sealed class Command
     {
@@ -36,6 +38,7 @@ internal static class ObjectRelocator
         internal string Token, Session, TypeKey, Level;
         internal IntPtr ViewPiece;
         internal bool Delete, PropOnly, Poi, Trap;
+        internal WallEditor.Edge Wall;
         internal Il2CppObjectBase TileRegistry;
         internal ulong Host;
         internal int Id, X, Y, DestX, DestY;
@@ -57,7 +60,8 @@ internal static class ObjectRelocator
         despawn != null && pieceListCtor != null && addPiece != null;
     internal static bool TrapDeleteReady => CaptureAllowed && Plugin.Instance?.DeveloperModeEnabled == true &&
         removeTileEffect != null && removalContextCtor != null && removalRequestsCtor != null && removalActionsGuardReady;
-    private static bool Allowed(Command command) => command.Trap ? TrapDeleteReady : command.Delete ? DeleteReady : Ready;
+    internal static bool WallReady => DeleteReady && WallEditor.Ready && emptyEnumerator != null;
+    private static bool Allowed(Command command) => command.Wall != null ? WallReady : command.Trap ? TrapDeleteReady : command.Delete ? DeleteReady : Ready;
     private static MethodInfo Exact(Type type, string name, bool isStatic, Type result, params Type[] args)
     {
         var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic |
@@ -144,6 +148,19 @@ internal static class ObjectRelocator
             {
                 despawn = null; pieceListCtor = null; addPiece = null; despawners.Clear();
                 context.Log.LogWarning("BMF native deletion unavailable: " + ex.GetBaseException().Message);
+            }
+            try
+            {
+                var list = typeof(IEnumerator).Assembly.GetType("Il2CppSystem.Collections.ArrayList", true);
+                emptyListCtor = list.GetConstructor(Type.EmptyTypes) ?? throw new InvalidOperationException("Empty iterator unavailable.");
+                emptyEnumerator = Exact(list, "GetEnumerator", false, typeof(IEnumerator));
+                WallEditor.Attach();
+                context.Log.LogInfo("BMF native wall bindings attached.");
+            }
+            catch (Exception ex)
+            {
+                emptyEnumerator = null;
+                context.Log.LogWarning("BMF native wall editing unavailable: " + ex.GetBaseException().Message);
             }
         }
         catch (Exception ex)
@@ -330,6 +347,7 @@ internal static class ObjectRelocator
     internal static void Cancel() { pending = null; }
     internal static void Stop()
     {
+        WallEditor.Stop(); emptyListCtor = null; emptyEnumerator = null;
         Cancel(); ctx = null; forceMove = null; makeContext = null; coroutineMember = null;
         despawn = null; addPiece = null; pieceListCtor = null; despawners.Clear();
         removeTileEffect = null; removalContextCtor = null; removalRequestsCtor = null;
@@ -367,6 +385,22 @@ internal static class ObjectRelocator
         };
         ValidateSource(live, PieceAt(live.Board, Point(x, y)), command, true);
         LevelEditor.ValidateObjectDestination(live, destX, destY);
+        return Submit(live, command);
+    }
+
+    internal static string QueueWall(LevelEditor.Context context, WallEditor.Edge edge)
+    {
+        if (!WallReady || Waiting) throw new InvalidOperationException("Native wall editing not ready.");
+        if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason) || !context.SameSession(live))
+            throw new InvalidOperationException("Wall edit rejected: " + reason);
+        WallEditor.Validate(live, edge);
+        var command = new Command
+        {
+            Context = live, Token = "bmf-wall-edit-" + Guid.NewGuid().ToString("N"),
+            Session = Session(live.State), Host = (ulong)Call(Get(live.State, "hostPlayerId"), "get_Id"),
+            Level = Level(live.Board), Wall = edge, Delete = true, TypeKey = "wall",
+            X = edge.X, Y = edge.Y, Expires = DateTime.UtcNow.AddSeconds(15)
+        };
         return Submit(live, command);
     }
 
@@ -437,7 +471,7 @@ internal static class ObjectRelocator
         if (!Allowed(command) || !HouseRules.TryGetLevelEditorContext(out var final, out _) || !live.SameSession(final))
             throw new InvalidOperationException("Session changed before move dispatch.");
         pending = command;
-        Status = command.Delete ? "Object deletion submitted; waiting for game." : "Object relocation submitted; waiting for game.";
+        Status = command.Wall != null ? "Wall edit submitted; waiting for game." : command.Delete ? "Object deletion submitted; waiting for game." : "Object relocation submitted; waiting for game.";
         try { send.Invoke(live.Room, new[] { request }); }
         catch { pending = null; throw; }
         ctx.Log.LogInfo(command.Delete ? "BMF object deletion request submitted: " + command.TypeKey + " at " + command.X + "," + command.Y :
@@ -541,6 +575,15 @@ internal static class ObjectRelocator
                 throw new InvalidOperationException("Authoritative board unavailable.");
             var simulation = new LevelEditor.Context(live.Scene, live.Model, command.State, nativeBoard, tiles,
                 live.Room, live.Registry, null);
+            if (command.Wall != null)
+            {
+                var iterator = Cast(emptyEnumerator.Invoke(emptyListCtor.Invoke(null), null), typeof(IEnumerator)) as IEnumerator;
+                if (iterator == null) throw new InvalidOperationException("Native empty wall coroutine unavailable.");
+                Status = WallEditor.Apply(live, simulation, command.Wall);
+                __result = iterator;
+                ctx.Log.LogInfo("BMF " + Status);
+                return false;
+            }
             if (command.Trap)
             {
                 if (!SameNative(LevelEditor.CurrentTrapRegistry(live), command.TileRegistry))
@@ -593,7 +636,7 @@ internal static class ObjectRelocator
         catch (Exception ex)
         {
             pending = null;
-            Status = (command.Delete ? "Deletion rejected: " : "Move rejected: ") + ex.GetBaseException().Message;
+            Status = (command.Wall != null ? "Wall edit rejected: " : command.Delete ? "Deletion rejected: " : "Move rejected: ") + ex.GetBaseException().Message;
             ctx?.Log.LogWarning("BMF " + Status);
             return true;
         }
