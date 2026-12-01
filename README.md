@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.60-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.61-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.61 — Remove hazards with native removal actions and existing interactables
+
+**Remove on map** now allows registered hazards whose normal removal triggers actions. The native single-effect coroutine still handles board and visual cleanup, but its action iterator is suppressed for the uniquely identified editor request only. Normal gameplay removals are unchanged. Stacked effects, reserved Gold/AbilityTelegraph effects, and effects beneath occupied pieces remain excluded.
+
+Treasure chests and healing fountains in the current level's native catalogue can now be deleted regardless of whether the editor placed them. Other POI types, heroes, NPCs, and owned pieces remain protected. Removing an authored chest or fountain may affect level progression; use a disposable solo save for testing. The built-in updater installs the new alpha.
 
 ## v0.6.60 — Installation build fix
 

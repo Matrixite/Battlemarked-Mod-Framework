@@ -1,4 +1,12 @@
-# v0.6.60-alpha validation
+# v0.6.61-alpha validation
+
+## v0.6.61 no-damage removal protection correction
+
+The user reported the v0.6.60 protection prevented the requested deletion. Native v39 metadata and disassembly confirm that RemoveSingleTileEffectWithDelay's MoveNext (token 0x06000809, 0x1808259d0) calls the model removal at 0x180825b34, yields the removal view event, and only then invokes ExecuteOnRemovalActions (token 0x060007f7) at 0x180825abc. The new narrowly scoped prefix on its child iterator MoveNext (token 0x06000803) returns false for the unique editor-created root hierarchy, matching effect, helper and board. It never alters a shared definition or disables ordinary native removal actions. The feature is unavailable if the exact guard cannot be bound. Gold/AbilityTelegraph, gold-awarding definitions, stacked effects and occupied hazard tiles remain excluded.
+
+POI deletion now validates the selected registered piece against the native current-level Chest/HealingFountain catalogue, rather than requiring an editor-placement receipt. The authoritative simulation still checks exact piece identity and the same local session before calling the native despawner. This permits authored chests and fountains, with a possible impact on authored encounter progression. Other POI categories remain excluded.
+
+Three targeted source contracts failed before the change and pass afterward. All 127 development and 13 release checks pass. Windows compilation and live gameplay are unverified: test a hazard that was previously protected, a fresh and existing chest/fountain, ordinary hazard effects during normal gameplay, and unrelated protected POIs on a disposable solo save.
 
 ## v0.6.60 installation build fix
 

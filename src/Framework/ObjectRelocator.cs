@@ -18,6 +18,12 @@ internal static class ObjectRelocator
     private static MethodInfo removeTileEffect;
     private static ConstructorInfo removalContextCtor, removalRequestsCtor;
     private static object singleTilePattern;
+    private static bool removalActionsGuardReady;
+    private sealed class TrapRemovalScope
+    {
+        internal Il2CppObjectBase Hierarchy, Effect, Helper, Board;
+    }
+    private static readonly Dictionary<IntPtr, TrapRemovalScope> trapRemovalScopes = new();
     private static readonly Dictionary<IntPtr, (Il2CppObjectBase State, Il2CppObjectBase Helper)> despawners = new();
     private static MemberInfo coroutineMember;
     private static Type animationType, hierarchyType;
@@ -50,7 +56,7 @@ internal static class ObjectRelocator
     internal static bool DeleteReady => CaptureAllowed && Plugin.Instance?.DeveloperModeEnabled == true &&
         despawn != null && pieceListCtor != null && addPiece != null;
     internal static bool TrapDeleteReady => CaptureAllowed && Plugin.Instance?.DeveloperModeEnabled == true &&
-        removeTileEffect != null && removalContextCtor != null && removalRequestsCtor != null;
+        removeTileEffect != null && removalContextCtor != null && removalRequestsCtor != null && removalActionsGuardReady;
     private static bool Allowed(Command command) => command.Trap ? TrapDeleteReady : command.Delete ? DeleteReady : Ready;
     private static MethodInfo Exact(Type type, string name, bool isStatic, Type result, params Type[] args)
     {
@@ -212,12 +218,53 @@ internal static class ObjectRelocator
                 IsNativeList(p[1].ParameterType, "TileEffectTagRemovalRequest");
         });
         singleTilePattern = Enum.Parse(patternType, "None");
+        // Native metadata token 0x06000809 (single-effect MoveNext) invokes
+        // ExecuteOnRemovalActions at 0x180825abc AFTER board and view cleanup.
+        // Terminate only the child action iterator for our unique hierarchy.
+        var actionIterator = Logic("TileEffectRemovalHelper+_ExecuteOnRemovalActions_d__16");
+        var moveNext = Exact(actionIterator, "MoveNext", false, typeof(bool));
+        foreach (var member in new[] { "rootRemovalHierarchy", "tileEffect", "__4__this", "board" })
+            if (actionIterator.GetProperty(member, BindingFlags.Public | BindingFlags.Instance) == null)
+                throw new InvalidOperationException("Native removal action iterator member missing: " + member);
+        ctx.Patches.Patch(moveNext, prefix: Hook(nameof(SuppressEditorRemovalActions)));
+        removalActionsGuardReady = true;
         ctx.Log.LogInfo("BMF native single-tile effect removal binding attached.");
     }
 
     private static bool IsNativeList(Type type, string elementName) => type.IsGenericType &&
         type.GetGenericTypeDefinition().FullName == "Il2CppSystem.Collections.Generic.List`1" &&
         type.GetGenericArguments()[0].Name == elementName && type.GetConstructor(Type.EmptyTypes) != null;
+
+    // Native normal removals keep their actions. The unique hierarchy pointer
+    // can only be created by our confirmed request; never change shared definitions.
+    private static bool SuppressEditorRemovalActions(object __instance, ref bool __result)
+    {
+        if (trapRemovalScopes.Count == 0) return true;
+        bool scoped = false;
+        try
+        {
+            if (Get(__instance, "rootRemovalHierarchy") is not Il2CppObjectBase hierarchy ||
+                !trapRemovalScopes.TryGetValue(hierarchy.Pointer, out var scope) ||
+                !SameNative(hierarchy, scope.Hierarchy))
+                return true;
+            scoped = true;
+            // A matching unique root is sufficient to fail closed. The other
+            // identity checks diagnose an unexpected native iterator change.
+            if (!SameNative(Get(__instance, "tileEffect"), scope.Effect) ||
+                !SameNative(Get(__instance, "__4__this"), scope.Helper) ||
+                !SameNative(Get(__instance, "board"), scope.Board))
+                ctx?.Log.LogWarning("BMF editor removal action scope identity differed; suppressing its actions.");
+            __result = false;
+            ctx?.Log.LogInfo("BMF tile-effect editor deletion: skipped native on-removal actions.");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            ctx?.Log.LogWarning("BMF removal action scope: " + ex.GetBaseException().Message);
+            if (scoped) { __result = false; return false; }
+            return true;
+        }
+    }
 
     private static IEnumerator RemoveTileEffect(LevelEditor.Context simulation, Command command)
     {
@@ -233,11 +280,22 @@ internal static class ObjectRelocator
             Activator.CreateInstance(cp[2].ParameterType), Activator.CreateInstance(cp[3].ParameterType), singleTilePattern });
         var requests = removalRequestsCtor.Invoke(new[] { Activator.CreateInstance(rp[0].ParameterType),
             Activator.CreateInstance(rp[1].ParameterType) });
-        var hierarchy = Activator.CreateInstance(hierarchyType, new object[] { "bmf-tile-effect-delete" });
-        var coroutine = removeTileEffect.Invoke(command.Helper, new[] { target.Effect, (object)0f, target.Definition,
-            simulation.Board, Get(simulation.Board, "tileEffects"), context, requests, hierarchy });
-        return Cast(coroutine, typeof(IEnumerator)) as IEnumerator ??
-            throw new InvalidOperationException("Native tile-effect removal coroutine unavailable.");
+        var hierarchy = Activator.CreateInstance(hierarchyType, new object[] { command.Token }) as Il2CppObjectBase;
+        if (hierarchy == null || hierarchy.Pointer == IntPtr.Zero || !removalActionsGuardReady)
+            throw new InvalidOperationException("Scoped no-damage removal guard unavailable.");
+        // Requests are serialized. Keep exact native references bounded for
+        // delayed iterator execution, not a global removal-action toggle.
+        if (trapRemovalScopes.Count >= 32) trapRemovalScopes.Clear();
+        trapRemovalScopes[hierarchy.Pointer] = new TrapRemovalScope
+        { Hierarchy = hierarchy, Effect = target.Effect, Helper = command.Helper, Board = simulation.Board };
+        try
+        {
+            var coroutine = removeTileEffect.Invoke(command.Helper, new[] { target.Effect, (object)0f, target.Definition,
+                simulation.Board, Get(simulation.Board, "tileEffects"), context, requests, hierarchy });
+            return Cast(coroutine, typeof(IEnumerator)) as IEnumerator ??
+                throw new InvalidOperationException("Native tile-effect removal coroutine unavailable.");
+        }
+        catch { trapRemovalScopes.Remove(hierarchy.Pointer); throw; }
     }
 
     private static void CaptureDespawner(object __1, object __3, object __result)
@@ -275,6 +333,7 @@ internal static class ObjectRelocator
         Cancel(); ctx = null; forceMove = null; makeContext = null; coroutineMember = null;
         despawn = null; addPiece = null; pieceListCtor = null; despawners.Clear();
         removeTileEffect = null; removalContextCtor = null; removalRequestsCtor = null;
+        removalActionsGuardReady = false; trapRemovalScopes.Clear();
     }
 
     private static int Id(object piece) => (int)Call(Get(piece, "pieceId"), "get_Id");
@@ -323,7 +382,7 @@ internal static class ObjectRelocator
             Level = Level(live.Board), Id = Id(piece),
             Poi = !propOnly && Get(piece, "isPOI") is bool poi && poi,
             TypeKey = propOnly ? LevelEditor.ValidateEditableProp(live, piece) :
-                Get(piece, "isPOI") is bool isPoi && isPoi ? LevelEditor.ValidatePlacedPoi(live, piece) : LevelEditor.ValidateDeletablePiece(live, piece),
+                Get(piece, "isPOI") is bool isPoi && isPoi ? LevelEditor.ValidateRemovablePoi(live, piece) : LevelEditor.ValidateDeletablePiece(live, piece),
             ViewPiece = piece.Pointer, X = x, Y = y, Delete = true, PropOnly = propOnly,
             Expires = DateTime.UtcNow.AddSeconds(15)
         };
@@ -354,7 +413,7 @@ internal static class ObjectRelocator
     {
         if (piece is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero ||
             (isView && native.Pointer != command.ViewPiece) || Id(piece) != command.Id ||
-            (command.Poi ? (isView ? LevelEditor.ValidatePlacedPoi(context, piece) : LevelEditor.ValidatePoiIdentity(context, piece)) :
+            (command.Poi ? (isView ? LevelEditor.ValidateRemovablePoi(context, piece) : LevelEditor.ValidatePoiIdentity(context, piece)) :
                 command.Delete && !command.PropOnly ? LevelEditor.ValidateDeletablePiece(context, piece) :
                 LevelEditor.ValidateEditableProp(context, piece)) != command.TypeKey)
             throw new InvalidOperationException("Selected prop moved or changed.");

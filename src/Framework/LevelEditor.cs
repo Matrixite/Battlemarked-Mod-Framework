@@ -151,7 +151,6 @@ internal sealed class LevelEditor
 
     internal void Tick(bool enabled, bool heroView = false)
     {
-        if (pendingPoiReceipt != null) ObservePoiPlacement();
         if (!enabled)
         {
             if (scene.HasValue) Leave();
@@ -752,7 +751,7 @@ internal sealed class LevelEditor
         return Require(idType, "get_NoOverride", true, idType).Invoke(null, null);
     }
 
-    private List<Enemy> ReadPoiCatalog(Context context)
+    private static List<Enemy> ReadPoiCatalog(Context context, ManualLogSource log)
     {
         var step = PoiStep(context, out var interactions);
         var config = ResolveConfig(context);
@@ -791,16 +790,16 @@ internal sealed class LevelEditor
                     if (Get(element, "pieceDefinition") is not UObject def || def == null)
                     {
                         omitted++;
-                        if (candidates <= 32) log.LogInfo("BMF level editor POI catalogue: " + kindName + " | omitted: missing piece definition");
+                        if (candidates <= 32) log?.LogInfo("BMF level editor POI catalogue: " + kindName + " | omitted: missing piece definition");
                         continue;
                     }
                     if (!ValidatePoi(context, config, interactions, def, out string key, out string rejection))
                     {
                         omitted++;
-                        if (candidates <= 32) log.LogInfo("BMF level editor POI catalogue: " + kindName + " " + def.name + " | omitted: " + rejection);
+                        if (candidates <= 32) log?.LogInfo("BMF level editor POI catalogue: " + kindName + " " + def.name + " | omitted: " + rejection);
                         continue;
                     }
-                    if (candidates <= 32) log.LogInfo("BMF level editor POI catalogue: " + kindName + " " + def.name + " | eligible");
+                    if (candidates <= 32) log?.LogInfo("BMF level editor POI catalogue: " + kindName + " " + def.name + " | eligible");
                     string label = kindName == "Chest" ? "Treasure chest" : "Healing fountain";
                     // A fountain does not need chest-specific loot variants.
                     var entryLoot = kindName == "Chest" ? lootId : PoiLootId(null);
@@ -813,7 +812,7 @@ internal sealed class LevelEditor
                 }
                 catch (Exception ex)
                 {
-                    if (++unreadable <= 5) log.LogWarning("BMF level editor skipped POI: " + ex.GetBaseException().Message);
+                    if (++unreadable <= 5) log?.LogWarning("BMF level editor skipped POI: " + ex.GetBaseException().Message);
                 }
             }
         }
@@ -823,7 +822,7 @@ internal sealed class LevelEditor
             try { Inspect(mapping, loot); }
             catch (Exception ex)
             {
-                if (++unreadable <= 5) log.LogWarning("BMF level editor skipped POI mapping: " + ex.GetBaseException().Message);
+                if (++unreadable <= 5) log?.LogWarning("BMF level editor skipped POI mapping: " + ex.GetBaseException().Message);
             }
         }
 
@@ -851,13 +850,13 @@ internal sealed class LevelEditor
                     }
                     catch (Exception ex)
                     {
-                        if (++unreadable <= 5) log.LogWarning("BMF level editor skipped authored POI: " + ex.GetBaseException().Message);
+                        if (++unreadable <= 5) log?.LogWarning("BMF level editor skipped authored POI: " + ex.GetBaseException().Message);
                     }
                 }
             }
             catch (Exception ex)
             {
-                if (++unreadable <= 5) log.LogWarning("BMF level editor POI definition list unavailable: " + ex.GetBaseException().Message);
+                if (++unreadable <= 5) log?.LogWarning("BMF level editor POI definition list unavailable: " + ex.GetBaseException().Message);
             }
         }
         InspectDefinitions(Get(step, "poiDefinitions"));
@@ -865,7 +864,7 @@ internal sealed class LevelEditor
         if (levelPois is UObject levelAsset && levelAsset != null)
             InspectDefinitions(Get(levelPois, "poiDefinitions"));
         results.Sort(CompareEnemies);
-        log.LogInfo("BMF level editor: " + results.Count + " registered chests/fountains; " + inspectedMappings.Count +
+        log?.LogInfo("BMF level editor: " + results.Count + " registered chests/fountains; " + inspectedMappings.Count +
             " mappings inspected; " + candidates + " chest/fountain candidates; " + omitted + " omitted; " +
             unreadable + " unreadable mappings or entries.");
         return results;
@@ -874,7 +873,7 @@ internal sealed class LevelEditor
     private void ScanPois(Context context)
     {
         pois.Clear();
-        pois.AddRange(ReadPoiCatalog(context));
+        pois.AddRange(ReadPoiCatalog(context, log));
         ApplyFilter();
         poiCatalogStatus = pois.Count + " registered interactables available.";
         if (showPois) status = poiCatalogStatus;
@@ -992,7 +991,8 @@ internal sealed class LevelEditor
     }
 
     // The native model stores tile effects separately from occupied pieces.
-    // Do not choose arbitrarily among stacked effects or execute removal-triggered actions.
+    // Do not choose arbitrarily among stacked effects. Native removal triggers
+    // are bypassed for the specifically confirmed editor coroutine.
     internal static (Il2CppObjectBase Effect, string Key, UObject Definition) ValidateTileEffect(
         Context context, int x, int y, Il2CppObjectBase registry)
     {
@@ -1012,15 +1012,6 @@ internal sealed class LevelEditor
                 .Invoke(registry, new[] { id }) is not UObject definition || definition == null ||
             !ValidateTrap(registry, definition, out _, out string key, out _))
             throw new InvalidOperationException("Protected or unregistered tile effect.");
-        var properties = Call(definition, "get_TileEffectProperties");
-        var (propertyCount, propertyItem) = NativeIndexedCollection(properties, PoiType("TileEffectDefinition+TileEffectProperty"), 128);
-        for (int i = 0; i < propertyCount; i++)
-        {
-            if (Get(NativeIndexedItem(properties, propertyItem, i), "property") is not Il2CppObjectBase property) continue;
-            if (HasNativeType(property, PoiType("TileEffectExecuteActionDefinitionOnRemoval")) ||
-                HasNativeType(property, PoiType("TileEffectGiveAdditionalDataIntegerAsGoldWhenRemoved")))
-                throw new InvalidOperationException("This effect has native removal actions; protected from no-damage deletion.");
-        }
         var effectPoint = Get(effect, "point");
         if ((int)Get(effectPoint, "x") != x || (int)Get(effectPoint, "y") != y)
             throw new InvalidOperationException("Tile-effect position changed.");
@@ -1029,50 +1020,6 @@ internal sealed class LevelEditor
         return (effect, key + " | " + Get(state, "team") + " | " + turns + " | " + lifespan, definition);
     }
 
-    // A receipt is only issued after a successful editor spawn submission on a
-    // verified empty tile, then observing the matching native piece while idle.
-    private sealed class PoiReceipt
-    {
-        internal Context Context;
-        internal string Key;
-        internal int X, Y, Id;
-        internal Il2CppObjectBase Piece;
-        internal DateTime Expires;
-    }
-    private static PoiReceipt pendingPoiReceipt;
-    private static readonly List<PoiReceipt> placedPois = new();
-    private static void RememberPoiPlacement(Context context, int x, int y, object typeId)
-    {
-        placedPois.RemoveAll(r => !r.Context.SameSession(context));
-        pendingPoiReceipt = new PoiReceipt { Context = context, X = x, Y = y,
-            Key = Call(typeId, "get_Id") + " | " + Call(typeId, "get_Guid"),
-            Expires = DateTime.UtcNow.AddSeconds(20) };
-    }
-    private static void ObservePoiPlacement()
-    {
-        var receipt = pendingPoiReceipt;
-        if (receipt == null) return;
-        try
-        {
-            if (DateTime.UtcNow > receipt.Expires ||
-                !HouseRules.TryGetLevelEditorContext(out var live, out _) || !receipt.Context.SameSession(live))
-            { pendingPoiReceipt = null; return; }
-            if (!HouseRules.TryGetLevelEditorPicker(live, out var handler, out _) ||
-                Call(live.Room, "get_HasRequestsInQueue") is not bool busy || busy) return;
-            RequireMapIdle(handler);
-            var reader = new BoardReader(live);
-            var piece = reader.PieceAt(reader.Point(receipt.X, receipt.Y));
-            if (piece == null) return;
-            if (ValidatePoiIdentity(live, piece) != receipt.Key)
-            { pendingPoiReceipt = null; return; }
-            receipt.Id = (int)Call(Get(piece, "pieceId"), "get_Id");
-            receipt.Piece = piece;
-            if (placedPois.Count >= 256) placedPois.RemoveAt(0);
-            placedPois.Add(receipt);
-            pendingPoiReceipt = null;
-        }
-        catch { /* Fail closed; retry observation only within the short receipt window. */ }
-    }
     internal static string ValidatePoiIdentity(Context live, object piece)
     {
         if (piece is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero ||
@@ -1101,17 +1048,21 @@ internal sealed class LevelEditor
             throw new InvalidOperationException("Multi-tile interactables are protected.");
         return name + " | " + guid;
     }
-    internal static string ValidatePlacedPoi(Context live, object piece)
+    // Verify a chest/fountain by the current level's native POI catalogue,
+    // not by when it was placed. Other authored POI kinds remain protected.
+    internal static string ValidateRemovablePoi(Context live, object piece)
     {
         string key = ValidatePoiIdentity(live, piece);
-        var native = (Il2CppObjectBase)piece;
-        int id = (int)Call(Get(piece, "pieceId"), "get_Id");
-        var position = HeroForms.PieceCenter(piece);
-        foreach (var receipt in placedPois)
-            if (receipt.Context.SameSession(live) && receipt.Id == id && receipt.Key == key &&
-                receipt.Piece.Pointer == native.Pointer && receipt.X == (int)Get(position, "x") &&
-                receipt.Y == (int)Get(position, "y")) return key;
-        throw new InvalidOperationException("Only interactables placed by this editor in the current session can be deleted.");
+        var typeId = Get(piece, "typeId");
+        var defType = PoiType("PieceDefinition");
+        var definition = Require(live.Registry.GetType(), "GetPieceDefinition", false, defType, ModelType("PieceTypeId"))
+            .Invoke(live.Registry, new[] { typeId }) as UObject;
+        if (definition == null || definition.Pointer == IntPtr.Zero)
+            throw new InvalidOperationException("Current interactable definition unavailable.");
+        foreach (var candidate in ReadPoiCatalog(live, null))
+            if (candidate.IsPoi && candidate.Definition != null && candidate.Definition.Pointer == definition.Pointer)
+                return key;
+        throw new InvalidOperationException("Only registered treasure chests and healing fountains can be deleted.");
     }
 
     private static bool ValidateFormDefinition(Context context, UObject config, UObject definition, out object id, out string key, out string formSize) =>
@@ -1314,15 +1265,13 @@ internal sealed class LevelEditor
         if (!HouseRules.TryGetLevelEditorPicker(live, out var handler, out reason))
             throw new InvalidOperationException(reason);
         RequireMapIdle(handler);
-        ObservePoiPlacement();
-        if (pendingPoiReceipt != null) throw new InvalidOperationException("Previous interactable placement is still being verified.");
         var board = new BoardReader(live);
         var tile = board.Read(command.Tile.X, command.Tile.Y);
         var point = board.Point(tile.X, tile.Y);
         if (!tile.Available || !board.CanSpawnPieceOnPosition(point) || TryGetTileEffectsAt(live, point))
             throw new InvalidOperationException("Interactable needs a free walkable tile without another effect.");
         Enemy chosen = null;
-        foreach (var candidate in ReadPoiCatalog(live))
+        foreach (var candidate in ReadPoiCatalog(live, log))
             if (candidate.Key == command.Enemy.Key && candidate.PoiStepPointer == command.Enemy.PoiStepPointer &&
                 candidate.PoiInteractionRegistryPointer == command.Enemy.PoiInteractionRegistryPointer &&
                 candidate.Definition != null && candidate.Definition == command.Enemy.Definition)
@@ -1346,7 +1295,6 @@ internal sealed class LevelEditor
         if (Call(live.Room, "get_HasRequestsInQueue") is not bool busy || busy)
             throw new InvalidOperationException("Local room busy; retry manually.");
         send.Invoke(live.Room, new[] { request });
-        RememberPoiPlacement(live, tile.X, tile.Y, id);
         log.LogInfo("BMF level editor POI request submitted: " + chosen.Name + " at " + tile.X + "," + tile.Y);
         selectedTile = null; confirming = false;
         if (mapMode == 1)
@@ -1486,7 +1434,7 @@ internal sealed class LevelEditor
         selectedTile = null; removalTarget = null; confirming = false;
         pending = null; pendingRemoval = null; pendingForm = null; heroTarget = null; mapPickRequested = false; refresh = pan = false;
         ClearObjectSelection(); ObjectRelocator.Cancel();
-        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : "Middle-click an enemy, prop, trap or editor-placed interactable.";
+        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : "Middle-click an enemy, prop, trap, chest or healing fountain.";
     }
 
     private void EndMapTool()
@@ -1552,7 +1500,6 @@ internal sealed class LevelEditor
             }
             else if (mapMode == 2)
             {
-                ObservePoiPlacement();
                 removalTarget = ValidateRemovalTarget(live, reader, tile);
                 selectedTile = tile;
                 status = "Selected " + removalTarget.TypeKey + ". Confirm deletion.";
@@ -1660,7 +1607,7 @@ internal sealed class LevelEditor
             return new RemovalTarget(effect.Effect, -1, effect.Key, tile, isTrap: true);
         }
         var piece = board.PieceAt(board.Point(tile.X, tile.Y));
-        string key = Get(piece, "isPOI") is bool poi && poi ? ValidatePlacedPoi(live, piece) : ValidateDeletablePiece(live, piece);
+        string key = Get(piece, "isPOI") is bool poi && poi ? ValidateRemovablePoi(live, piece) : ValidateDeletablePiece(live, piece);
         var id = (int)Call(Get(piece, "pieceId"), "get_Id");
         return new RemovalTarget(piece, id, key, tile);
     }
@@ -1820,7 +1767,7 @@ internal sealed class LevelEditor
                 !pendingObject.HasValue && ((mapMode != 5 && mapMode != 2) || !ObjectRelocator.Waiting);
             GUI.Label(new Rect(x + 12, y + 23, width - 24, 22), mapMode == 1 ?
                 PlacementKind + ": " + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : mapMode == 5 ? (objectTarget == null ? "Select a prop; POIs, traps and creatures are protected." :
-                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : "Enemies, props, eligible hazards and editor-placed interactables.");
+                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : "Enemies, props, hazards, chests and healing fountains.");
             GUI.Label(new Rect(x + 12, y + 45, width - 24, 22), selectedTile == null ?
                 "Middle-click a tile/piece on the 3D game board." : "Selected tile (" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             float half = (width - 30) * 0.5f;
