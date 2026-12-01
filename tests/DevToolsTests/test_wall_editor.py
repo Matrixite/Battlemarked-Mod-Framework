@@ -16,7 +16,7 @@ class WallEditorTests(unittest.TestCase):
             self.assertIn(token,s)
         self.assertEqual(s.count('send.Invoke'),1)
         s = (SRC / 'WallEditor.cs').read_text()
-        for token in ('CreatePrimitive','SameSession','UObject.Destroy','BoardPositionToWorld'):
+        for token in ('WallVisual.Create','SameSession','UObject.Destroy','BoardPositionToWorld'):
             self.assertIn(token,s)
 
     def test_large_grid_and_one_click_direction_choices(self):
@@ -49,3 +49,27 @@ class WallEditorTests(unittest.TestCase):
         w = (SRC / 'WallEditor.cs').read_text()
         self.assertIn('TryPrepare', w)
         self.assertIn('Validate(c,edge)', w)
+
+    def test_wall_visual_owns_real_textured_mesh_and_material(self):
+        s = (SRC / 'WallVisual.cs').read_text()
+        for token in ('new Mesh()', 'mesh.vertices', 'mesh.triangles', 'mesh.uv',
+                      'MeshFilter', 'MeshRenderer', 'sharedMesh', 'sharedMaterial',
+                      'new Texture2D', 'SetPixels', 'Shader.Find', 'isSupported',
+                      'Universal Render Pipeline/Lit', '_BaseMap', 'AppendBox',
+                      'RecalculateNormals', 'RecalculateBounds', 'Release'):
+            self.assertIn(token,s)
+        w = (SRC / 'WallEditor.cs').read_text()
+        self.assertIn('WallVisual.Create(',w)
+        self.assertIn('WallVisual.Release()',w)
+        self.assertNotIn('GameObject.CreatePrimitive',w)
+        self.assertLess(w.index('visual=CreateVisual(live,edge)'),w.index('SetPair(simulation,edge,!edge.Remove)'))
+
+    def test_wall_visual_respects_active_camera_and_has_no_collider(self):
+        s = (SRC / 'WallVisual.cs').read_text()
+        self.assertIn('camera.cullingMask', s)
+        self.assertIn('root.layer=layer', s)
+        self.assertNotIn('Add<Collider>', s)
+        self.assertNotIn('CreatePrimitive', s)
+        w = (SRC / 'WallEditor.cs').read_text()
+        self.assertIn('WallVisual.VisibleLayer(camera,live.Scene)', w)
+        self.assertIn('get_ActiveCamera', w)

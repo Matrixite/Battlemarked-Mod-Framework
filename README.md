@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.65-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.66-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,12 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.66 — Textured masonry wall visuals
+
+The editor replaces the placeholder default Unity cube with an original procedural stone wall. The mesh includes recessed mortar, staggered stone courses and coping stones, with explicit UV coordinates, a generated 128x128 stone/mortar texture and an opaque compatible shader selected with URP preference. The renderer and mesh filter are explicitly assigned; the wall uses a layer rendered by the active camera and has no collider. Native movement-edge validation and placement/removal remain unchanged.
+
+The visual is required before applying wall flags; visual creation failure rejects placement instead of leaving an invisible blocker. The generated mesh, texture and material are shared and released when the last editor wall is removed or its session ends. Windows rendering and compilation remain to be verified.
 
 ## v0.6.65 — Automatically find eligible wall edges
 

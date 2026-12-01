@@ -1,5 +1,4 @@
 using System.Reflection;
-using Il2CppInterop.Runtime;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UObject = UnityEngine.Object;
@@ -20,7 +19,7 @@ internal static class WallEditor
     }
     private static readonly Dictionary<(int,int,int,int), GameObject> walls = new();
     private static LevelEditor.Context session;
-    private static Type flagType, colliderType;
+    private static Type flagType;
     private static MethodInfo exists, getTile, occupied, set, unset, blocked, minimum, sizeX, sizeY;
     private static ConstructorInfo point;
     internal static bool Ready => blocked != null;
@@ -53,7 +52,6 @@ internal static class WallEditor
         occupied = Bind(Model("BoardHelpers"), "TryGetPieceAtPoint", typeof(bool), Model("Board"), p, Model("Piece").MakeByRefType());
         set = Bind(helpers, "SetTileFlag", typeof(void), tiles, typeof(int), typeof(int), flagType);
         unset = Bind(helpers, "UnsetTileFlag", typeof(void), tiles, typeof(int), typeof(int), flagType);
-        colliderType = Assembly.Load("UnityEngine.PhysicsModule").GetType("UnityEngine.Collider", true);
         blocked = Bind(helpers, "WallInTheWayOfMove", typeof(bool), tiles, typeof(int), typeof(int), typeof(int), typeof(int));
     }
     private static (int A,int B) Masks(Edge e) => e.ToX > e.X ? (4,8) : e.ToX < e.X ? (8,4) : e.ToY > e.Y ? (1,2) : (2,1);
@@ -136,6 +134,9 @@ internal static class WallEditor
     {
         if (!HouseRules.TryGetLevelEditorPicker(live,out var handler,out var reason))
             throw new InvalidOperationException(reason);
+        var cameraRoot=Call(Get(handler,"cameraControlModel"),"get_ActiveCamera");
+        if (Call(cameraRoot,"get_Camera") is not Camera camera || camera==null || !camera.isActiveAndEnabled)
+            throw new InvalidOperationException("Active game camera unavailable for wall visual.");
         var presenter=Get(handler,"boardPresenter");
         if (presenter==null) throw new InvalidOperationException("Board presenter unavailable.");
         var method=presenter.GetType().GetMethod("BoardPositionToWorld",new[] { point.DeclaringType });
@@ -146,22 +147,16 @@ internal static class WallEditor
         float spacing=delta.magnitude;
         if (!float.IsFinite(spacing) || spacing<0.01f || Math.Abs(delta.y)>0.01f)
             throw new InvalidOperationException("Invalid wall world coordinates.");
-        var visual=GameObject.CreatePrimitive(PrimitiveType.Cube);
-        if (visual==null) throw new InvalidOperationException("Wall visual unavailable.");
         try
         {
-            visual.SetActive(false);
-            visual.name="BMF editor wall "+e.Key;
-            visual.layer=2; // Ignore native raycasts.
-            var collider=visual.GetComponent(Il2CppType.From(colliderType));
-            if (collider==null) throw new InvalidOperationException("Wall primitive collider unavailable.");
-            UObject.Destroy(collider); // Movement is controlled by the game model, not physics.
-            visual.transform.position=(a+b)*0.5f+Vector3.up*(spacing*0.35f);
-            visual.transform.rotation=Quaternion.LookRotation(delta.normalized,Vector3.up);
-            visual.transform.localScale=new Vector3(spacing,spacing*0.7f,spacing*0.10f);
-            return visual;
+            return WallVisual.Create("BMF editor wall "+e.Key,(a+b)*0.5f,
+                Quaternion.LookRotation(delta.normalized,Vector3.up),spacing,WallVisual.VisibleLayer(camera,live.Scene));
         }
-        catch { UObject.Destroy(visual); throw; }
+        catch
+        {
+            if (walls.Count==0) WallVisual.Release();
+            throw;
+        }
     }
     internal static string Apply(LevelEditor.Context live, LevelEditor.Context simulation, Edge edge)
     {
@@ -179,6 +174,7 @@ internal static class WallEditor
             {
                 UObject.Destroy(walls[edge.Key]);
                 walls.Remove(edge.Key);
+                if (walls.Count==0) WallVisual.Release();
             }
             else
             {
@@ -191,6 +187,7 @@ internal static class WallEditor
         catch
         {
             if (visual!=null) UObject.Destroy(visual);
+            if (walls.Count==0) WallVisual.Release();
             // Rollback both copies, including a partially applied pair.
             Exception rollback=null;
             try { SetPair(simulation,edge,edge.Remove); } catch(Exception ex) { rollback=ex; }
@@ -210,7 +207,7 @@ internal static class WallEditor
     private static void ClearVisuals()
     {
         foreach(var wall in walls.Values) if(wall!=null) UObject.Destroy(wall);
-        walls.Clear(); session=null;
+        walls.Clear(); WallVisual.Release(); session=null;
     }
     // Stopping the module while on the board must not hide still-active walls.
     // Keep the ledger until a scene/session transition; reattach can remove them.

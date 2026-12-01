@@ -1,4 +1,10 @@
-# v0.6.65-alpha validation
+# v0.6.66-alpha validation
+
+## v0.6.66 masonry rendering
+
+User reported the v0.6.65 wall lacked a mesh/texture. The previous CreatePrimitive cube relied on the Unity default material and the Ignore Raycast layer. The replacement explicitly constructs one original masonry mesh with outward-wound faces, UV atlas, normals and bounds, generates a procedural RGBA32 texture, binds a supported textured shader (URP first), and verifies the mesh and material assignment before changing native edge flags. Default layer is used only if the live camera renders it; otherwise a bounded lookup seeks a rendered board geometry layer. It creates no collider and preserves the verified simulation mutation and rollback. Generated assets are released on last removal, failed first creation or session cleanup.
+
+Two new visual source contracts pass, and the former placeholder contract was updated to require the new renderer. All 135 development and 14 release checks pass. The Windows SDK, generated engine references and actual game renderer are unavailable here; test installation, a visible textured wall from both sides, visual placement and movement, a second wall, last-wall removal and scene cleanup. The game log reports vertex count, texture dimensions, shader and layer.
 
 ## v0.6.65 eligible wall selection
 
