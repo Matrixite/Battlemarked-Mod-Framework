@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.53-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.54-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,14 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.54 — Advanced Level Editor: expanded traps and tile effects
+
+The previous release exposed only direct damage/status effects on touch or turn tick. The Traps category now also includes registered effects with harmful tile penalties, vision blocking, spreading rules, touch removal, and nonempty native actions on touch, turn, removal or damage taken/dealt (including sequential actions). Names include behavior labels. Refresh reads the live tile-effect registry list when its native collection binding is available, retains the loaded-asset scan and verifies every definition through the same registry. Native special-purpose Gold and AbilityTelegraph IDs and gold-award effects are excluded. Effects without supported gameplay properties are omitted. The log reports eligible/omitted candidates to help investigate a small catalogue; available counts vary with the game's registered definitions.
+
+Use F10 > Level Editor > Refresh, cycle to Traps, select an effect, choose Place on map, middle-click a free walkable tile without an existing tile effect, and confirm. The existing local-only idle, registry and session checks and native request remain in place. Some effects are beneficial, persistent or only activate under particular native conditions. No new effect assets, custom scripts or trap-removal feature are added.
+
+Scripted encounter traps remain separate: the supplied game has debug requests for starting encounters or starting repeating encounters everywhere, but neither takes a target tile. The native encounter-tile processor relies on scenario definitions and recorded piece moves. The editor does not initiate those requests or rewrite encounter triggers. Safe map-local scripted trap placement requires further investigation.
 
 ## v0.6.53 — Advanced Level Editor: traps and hazards
 

@@ -1,4 +1,12 @@
-# v0.6.53-alpha validation
+# v0.6.54-alpha validation
+
+## v0.6.54 expanded trap catalogue
+
+The user reported two selectable traps in v0.6.53. The catalogue was intentionally limited to direct damage/status actions on touch/tick. Verified v39 metadata confirms TileEffectDefinition.get_PenaltyType (0x060013A8), get_BlocksVision (0x060013A2), the TilePenaltyType enum (NotHarmful, SlightlyHarmful, Harmful, VeryHarmful), TileEffectPropagatesOnTick, TileEffectRemovedByTouch, and native execute-action properties for removal (0x06001493), damage taken (0x060014A4), and damage dealt (0x060014B3). Field-default metadata for TileEffectTypeId verifies the literal special IDs Gold and AbilityTelegraph. Registry field tileEffectDefinitions is inspected through a bounded native indexed binding with loaded asset fallback/union; every candidate still requires GetTileEffectDefinition identity, and the selected definition is revalidated at the same dispatch method. The catalog logs eligibility and rejection reasons for up to 128 inspected definitions. No new native write path is introduced.
+
+Scripted trap research: RequestDebugStartEncounter accepts EncounterId and TriggeringPieceTypeId (0x06000327); RequestDebugStartRepeatingEncounterEverywhere accepts EncounterId only (0x06000347). Neither accepts a target position. EncounterTriggerTileProcessor.TryStartEncounter takes a native trigger, encounter definition, and recorded piece move, not a free map coordinate. Do not invoke them as if they place a trap. Tile-effect placement remains the supported native mechanism.
+
+The three new regression source checks fail against v0.6.53 and pass after implementation; all 114 development source checks and 13 release checks pass. Windows build/in-game acceptance pending. Test refreshed counts and labels, native direct damage/status and complex/terrain effects, repeated placement with valid target checks, and unchanged enemy/prop placement. Inspect BepInEx catalogue eligibility lines if the list remains small. Test in disposable local solo campaigns.
 
 ## v0.6.53 traps and hazards
 

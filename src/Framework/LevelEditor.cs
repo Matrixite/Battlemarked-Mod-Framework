@@ -483,12 +483,39 @@ internal sealed class LevelEditor
         return FindCast(type).Invoke(value, null) is Il2CppObjectBase cast && cast.Pointer == value.Pointer;
     }
 
-    // Only expose effects with direct damage or status-application actions
-    // triggered on touch or tick, not script-only effects. Native conditions,
-    // additional properties and lifespan remain unchanged.
-    private static bool ValidateTrap(Il2CppObjectBase registry, UObject definition, out object id, out string key)
+    // Read native registry/property lists without assuming a CLR collection ABI.
+    private static (long Count, MethodInfo Item) NativeIndexedCollection(object collection, Type elementType, int max)
     {
-        id = null; key = null;
+        if (collection == null) return (0, null);
+        var type = collection.GetType();
+        var length = type.GetProperty("Count") ?? type.GetProperty("Length");
+        if (length == null || length.GetIndexParameters().Length != 0)
+            throw new InvalidOperationException("Native collection count binding unavailable.");
+        long count = Convert.ToInt64(length.GetValue(collection));
+        if (count < 0 || count > max) throw new InvalidOperationException("Native collection count outside supported bounds.");
+        if (count == 0) return (0, null);
+        var item = type.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance,
+            null, new[] { typeof(int) }, null) ??
+            type.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance,
+                null, new[] { typeof(long) }, null);
+        if (item == null || item.ReturnType != elementType || item.IsAbstract || item.ContainsGenericParameters)
+            throw new InvalidOperationException("Native collection item binding unavailable.");
+        return (count, item);
+    }
+
+    private static object NativeIndexedItem(object collection, MethodInfo item, int i)
+    {
+        object index = item.GetParameters()[0].ParameterType == typeof(long) ? (object)(long)i : i;
+        return item.Invoke(collection, new[] { index });
+    }
+
+    // Register actual gameplay tile effects, not just simple damage-on-touch.
+    // The game still decides targeting, duration, propagation and all actions.
+    // Reserve the two native special-purpose IDs (verified metadata constants),
+    // and reject gold award rules rather than spawn an incomplete loot record.
+    private static bool ValidateTrap(Il2CppObjectBase registry, UObject definition, out object id, out string key, out string kind)
+    {
+        id = null; key = null; kind = "Not a registered tile effect";
         var defType = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectDefinition");
         var idType = ModelType("TileEffectTypeId");
         if (registry == null || definition == null || !defType.IsInstanceOfType(definition)) return false;
@@ -498,42 +525,60 @@ internal sealed class LevelEditor
         if (Require(registry.GetType(), "GetTileEffectDefinition", false, defType, idType).Invoke(registry, new[] { id })
             is not UObject registered || registered == null || registered != definition) return false;
         key = name + " | " + guid;
+        if (string.Equals(name, "Gold", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "AbilityTelegraph", StringComparison.OrdinalIgnoreCase))
+        { kind = "Reserved native effect"; return false; }
 
-        var touch = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectExecuteActionDefinitionOnTouch");
-        var tick = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectExecuteActionDefinitionOnTick");
-        var damage = Load("GameDefinitions", "Jade.GameDefinitions.DealDamageActionDefinition");
-        var statusEffect = Load("GameDefinitions", "Jade.GameDefinitions.ApplyStatusEffectsActionDefinition");
-        var propertyType = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectDefinition+TileEffectProperty");
+        var labels = new List<string>();
+        void Label(string value) { if (!labels.Contains(value)) labels.Add(value); }
+        Type DefinitionType(string typeName) => Load("GameDefinitions", "Jade.GameDefinitions." + typeName);
+        var penalty = Call(definition, "get_PenaltyType");
+        var penaltyType = ModelType("TilePenaltyType");
+        if (penalty != null && penaltyType.IsEnum && penalty.GetType() == penaltyType &&
+            Enum.IsDefined(penaltyType, penalty) && penalty.ToString() != "NotHarmful")
+            Label("Hazard");
+        if (Call(definition, "get_BlocksVision") is bool blocksVision && blocksVision)
+            Label("Vision");
+
+        var triggers = new[]
+        {
+            (DefinitionType("TileEffectExecuteActionDefinitionOnTouch"), "Touch"),
+            (DefinitionType("TileEffectExecuteActionDefinitionOnTick"), "Turn"),
+            (DefinitionType("TileEffectExecuteActionDefinitionOnRemoval"), "Removal"),
+            (DefinitionType("TileEffectExecuteActionDefinitionOnDamageTaken"), "Damage taken"),
+            (DefinitionType("TileEffectExecuteActionDefinitionOnDamageDealt"), "Damage dealt")
+        };
+        var damage = DefinitionType("DealDamageActionDefinition");
+        var statusEffect = DefinitionType("ApplyStatusEffectsActionDefinition");
+        var sequence = DefinitionType("SequentialActionDefinition");
+        var propagates = DefinitionType("TileEffectPropagatesOnTick");
+        var removedOnTouch = DefinitionType("TileEffectRemovedByTouch");
+        var gold = DefinitionType("TileEffectGiveAdditionalDataIntegerAsGoldWhenRemoved");
+        var propertyType = DefinitionType("TileEffectDefinition+TileEffectProperty");
         var properties = Call(definition, "get_TileEffectProperties");
-        if (properties == null) return false;
-        var collectionType = properties.GetType();
-        // Generated native lists use Count; array wrappers use Length.
-        var length = collectionType.GetProperty("Count") ?? collectionType.GetProperty("Length");
-        if (length == null || length.GetIndexParameters().Length != 0)
-            throw new InvalidOperationException("Trap property collection count binding unavailable.");
-        long count = Convert.ToInt64(length.GetValue(properties));
-        if (count == 0) return false;
-        if (count < 0 || count > 128) throw new InvalidOperationException("Trap property count outside supported bounds.");
-        var item = collectionType.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance,
-            null, new[] { typeof(int) }, null) ??
-            collectionType.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance,
-                null, new[] { typeof(long) }, null);
-        if (item == null || item.ReturnType != propertyType || item.IsAbstract || item.ContainsGenericParameters)
-            throw new InvalidOperationException("Trap property collection item binding unavailable.");
-        bool hazard = false;
+        var (count, item) = NativeIndexedCollection(properties, propertyType, 128);
         for (int i = 0; i < count; i++)
         {
-            object index = item.GetParameters()[0].ParameterType == typeof(long) ? (object)(long)i : i;
-            var property = Get(item.Invoke(properties, new[] { index }), "property") as Il2CppObjectBase;
+            var property = Get(NativeIndexedItem(properties, item, i), "property") as Il2CppObjectBase;
             if (property == null || property.Pointer == IntPtr.Zero) continue;
-            var trigger = FindCast(touch).Invoke(property, null) as Il2CppObjectBase;
-            if (trigger == null || trigger.Pointer == IntPtr.Zero)
-                trigger = FindCast(tick).Invoke(property, null) as Il2CppObjectBase;
-            if (trigger == null || trigger.Pointer != property.Pointer) continue;
-            var action = Call(trigger, "get_ActionDefinition") as Il2CppObjectBase;
-            if (HasNativeType(action, damage) || HasNativeType(action, statusEffect)) hazard = true;
+            if (HasNativeType(property, gold))
+            { kind = "Gold award rule"; return false; }
+            if (HasNativeType(property, propagates)) Label("Spreading");
+            if (HasNativeType(property, removedOnTouch)) Label("Touch removal");
+            foreach (var (type, label) in triggers)
+            {
+                var trigger = FindCast(type).Invoke(property, null) as Il2CppObjectBase;
+                if (trigger == null || trigger.Pointer != property.Pointer) continue;
+                var action = Call(trigger, "get_ActionDefinition") as Il2CppObjectBase;
+                if (action == null || action.Pointer == IntPtr.Zero) continue;
+                Label(label);
+                if (HasNativeType(action, damage)) Label("Damage");
+                if (HasNativeType(action, statusEffect)) Label("Status");
+                if (HasNativeType(action, sequence)) Label("Sequence");
+            }
         }
-        return hazard;
+        kind = labels.Count > 0 ? string.Join(", ", labels) : "No supported gameplay property";
+        return labels.Count > 0;
     }
 
     private void ScanTraps(Context context)
@@ -543,30 +588,79 @@ internal sealed class LevelEditor
         var type = Load("GameDefinitions", "Jade.GameDefinitions.TileEffectDefinition");
         var cast = FindCast(type);
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        int inspected = 0, skipped = 0;
-        var objects = Resources.FindObjectsOfTypeAll(Il2CppType.From(type));
-        if (objects != null)
-            foreach (var obj in objects)
+        var inspectedPointers = new HashSet<IntPtr>();
+        int skipped = 0, omitted = 0, registryCount = 0, loadedCount = 0;
+        bool capped = false;
+
+        void Inspect(UObject def)
+        {
+            if (def == null || def.Pointer == IntPtr.Zero || inspectedPointers.Contains(def.Pointer)) return;
+            if (inspectedPointers.Count >= ScanLimit) { capped = true; return; }
+            inspectedPointers.Add(def.Pointer);
+            try
             {
-                if (++inspected > ScanLimit) break;
-                if (obj == null) continue;
-                try
-                {
-                    var def = cast.Invoke(obj, null) as UObject;
-                    if (ValidateTrap(registry, def, out _, out string key) && seen.Add(key))
-                        traps.Add(new Enemy(def, def.name ?? key, key, isTrap: true, trapRegistryPointer: registry.Pointer));
-                }
-                catch (Exception ex)
-                {
-                    if (++skipped == 1) log.LogWarning("BMF level editor skipped trap definition: " + ex.GetBaseException().Message);
-                }
+                bool eligible = ValidateTrap(registry, def, out _, out string key, out string kind);
+                if (eligible && seen.Add(key))
+                    traps.Add(new Enemy(def, (def.name ?? key) + " [" + kind + "]", key,
+                        isTrap: true, trapRegistryPointer: registry.Pointer));
+                if (!eligible) omitted++;
+                // A bounded read-only inventory helps diagnose missing effects on future game logs.
+                if (inspectedPointers.Count <= 128)
+                    log.LogInfo("BMF level editor trap catalogue: " + (def.name ?? key ?? "(unnamed)") +
+                        " | " + (eligible ? "eligible: " : "omitted: ") + kind);
             }
+            catch (Exception ex)
+            {
+                if (++skipped <= 5) log.LogWarning("BMF level editor skipped trap definition: " + ex.GetBaseException().Message);
+            }
+        }
+
+        // Prefer the registry's own already-loaded definitions. Retain the
+        // proven v0.6.53 resource scan as a fallback/union if its list wrapper
+        // is not indexable; every item still needs exact registry lookup proof.
+        try
+        {
+            var definitions = Get(registry, "tileEffectDefinitions");
+            var (count, item) = NativeIndexedCollection(definitions, type, ScanLimit);
+            for (int i = 0; i < count; i++)
+            {
+                registryCount++;
+                Inspect(NativeIndexedItem(definitions, item, i) as UObject);
+            }
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning("BMF level editor trap registry list unavailable; scanning loaded definitions: " + ex.GetBaseException().Message);
+        }
+
+        try
+        {
+            var objects = Resources.FindObjectsOfTypeAll(Il2CppType.From(type));
+            if (objects != null)
+                foreach (var obj in objects)
+                {
+                    if (++loadedCount > ScanLimit) { capped = true; break; }
+                    if (obj == null) continue;
+                    try { Inspect(cast.Invoke(obj, null) as UObject); }
+                    catch (Exception ex)
+                    {
+                        if (++skipped <= 5) log.LogWarning("BMF level editor skipped trap asset: " + ex.GetBaseException().Message);
+                    }
+                }
+        }
+        catch (Exception ex)
+        {
+            // A failing asset scan must not discard already-proved registry entries.
+            log.LogWarning("BMF level editor loaded trap scan unavailable: " + ex.GetBaseException().Message);
+        }
         traps.Sort(CompareEnemies);
         ApplyFilter();
-        log.LogInfo("BMF level editor: " + traps.Count + " registered traps/hazards; " + skipped + " unreadable candidates.");
+        log.LogInfo("BMF level editor: " + traps.Count + " registered traps/hazards; " +
+            omitted + " omitted; " + skipped + " unreadable; " + registryCount +
+            " registry entries; " + inspectedPointers.Count + " unique definitions inspected.");
         trapCatalogStatus = traps.Count + " registered traps/hazards available." +
             (skipped > 0 ? " | " + skipped + " unreadable." : "") +
-            (inspected > ScanLimit ? " | Scan capped." : "");
+            (capped ? " | Scan capped." : "");
         if (showTraps) status = trapCatalogStatus;
     }
 
@@ -789,7 +883,7 @@ internal sealed class LevelEditor
             throw new InvalidOperationException("Trap needs a free walkable tile without another effect.");
         var registry = TrapRegistry(live);
         if (registry.Pointer != command.Enemy.TrapRegistryPointer ||
-            !ValidateTrap(registry, command.Enemy.Definition, out object id, out string key) || key != command.Enemy.Key)
+            !ValidateTrap(registry, command.Enemy.Definition, out object id, out string key, out _) || key != command.Enemy.Key)
             throw new InvalidOperationException("Selected trap is no longer registered or eligible.");
         var roomType = Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom");
         var requestType = Load("Jade.Messaging", "Jade.Messaging.IRequest");
