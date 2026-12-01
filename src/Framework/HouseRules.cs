@@ -377,6 +377,7 @@ internal sealed class HouseRules : BattlemarkedModule
             RecurringCards.Attach(ctx);
             HandSize.Attach(ctx);
             EnemyMover.Attach(ctx);
+            ObjectRelocator.Attach(ctx);
             StartingDecks.Attach(ctx);
             // Capture the currently ticking desktop board interaction handler.
             // Read-only; no patch changes normal mouse input or game rules.
@@ -1263,5 +1264,5 @@ internal sealed class HouseRules : BattlemarkedModule
         }
         catch (Exception ex) { ctx.Log.LogWarning("House rules report: " + ex.Message); }
     }
-    public override void OnStop() { StartingDecks.Stop(); StartingFormMenu.Stop(); EnemyMover.Stop(); HeroForms.Stop(); RecurringCards.Stop(); HandSize.Stop(); debugCardRegistries.Clear(); debugSpawnContexts.Clear(); debugBoardHandler = null; health?.CancelForTransition("Module stopped"); LoseScope("module stopped"); if (ReferenceEquals(running, this)) { running = null; model = null; } Write(); health?.Write(); }
+    public override void OnStop() { StartingDecks.Stop(); StartingFormMenu.Stop(); EnemyMover.Stop(); ObjectRelocator.Stop(); HeroForms.Stop(); RecurringCards.Stop(); HandSize.Stop(); debugCardRegistries.Clear(); debugSpawnContexts.Clear(); debugBoardHandler = null; health?.CancelForTransition("Module stopped"); LoseScope("module stopped"); if (ReferenceEquals(running, this)) { running = null; model = null; } Write(); health?.Write(); }
 }

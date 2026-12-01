@@ -42,7 +42,10 @@ internal sealed class LevelEditor
     private SpawnCommand pending;
     private RemovalCommand pendingRemoval;
     private RemovalTarget removalTarget;
-    // 0 = full editor, 1 = enemy placement, 2 = piece removal, 3 = hero form.
+    private RemovalTarget objectTarget;
+    private TileCell objectDestination;
+    private (RemovalTarget Target, TileCell Destination)? pendingObject;
+    // 0 = full editor, 1 = placement, 2 = piece removal, 3 = hero form, 5 = edit props.
     private int mapMode;
     private bool mapPickRequested;
     private float mapClickX, mapClickY;
@@ -110,7 +113,9 @@ internal sealed class LevelEditor
     {
         internal readonly Context Snapshot;
         internal readonly RemovalTarget Target;
-        internal RemovalCommand(Context snapshot, RemovalTarget target) { Snapshot = snapshot; Target = target; }
+        internal readonly bool ObjectEdit;
+        internal RemovalCommand(Context snapshot, RemovalTarget target, bool objectEdit = false)
+        { Snapshot = snapshot; Target = target; ObjectEdit = objectEdit; }
     }
 
     internal LevelEditor(Plugin plugin, ManualLogSource log) { this.plugin = plugin; this.log = log; }
@@ -121,6 +126,7 @@ internal sealed class LevelEditor
         cells = new TileCell[WindowSize, WindowSize];
         selectedTile = null; selectedEnemy = null; menuMonsterKey = null; pending = null;
         pendingRemoval = null; removalTarget = null; mapMode = 0; mapPickRequested = false;
+        ClearObjectSelection(); ObjectRelocator.Cancel();
         enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); matches.Clear(); forms.Clear();
         pendingForm = null; heroTarget = null; HeroForms.Cancel();
         confirming = refresh = pan = false;
@@ -164,18 +170,26 @@ internal sealed class LevelEditor
             var command = pending;
             var remove = pendingRemoval;
             var form = pendingForm;
+            var edit = pendingObject;
+            pendingObject = null;
             pendingForm = null;
             pending = null; // Never retry a submitted or rejected command.
             pendingRemoval = null;
             if (command != null) { Spawn(command); return; }
             if (remove != null) { Remove(remove); return; }
             if (form != null) { TransformHero(form); return; }
+            if (edit.HasValue) { RelocateObject(edit.Value.Target, edit.Value.Destination); return; }
             if (mapMode != 0)
             {
                 if (mapPickRequested)
                 {
                     mapPickRequested = false;
                     PickMapTile();
+                }
+                if (mapMode == 5 && status.StartsWith("Object relocation submitted", StringComparison.Ordinal))
+                {
+                    _ = ObjectRelocator.Waiting;
+                    status = ObjectRelocator.Status;
                 }
                 return;
             }
@@ -1335,12 +1349,14 @@ internal sealed class LevelEditor
         mapMode = mode;
         selectedTile = null; removalTarget = null; confirming = false;
         pending = null; pendingRemoval = null; pendingForm = null; heroTarget = null; mapPickRequested = false; refresh = pan = false;
-        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : "Middle-click an enemy or destructible prop.";
+        ClearObjectSelection(); ObjectRelocator.Cancel();
+        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : "Middle-click an enemy or destructible prop.";
     }
 
     private void EndMapTool()
     {
         mapMode = 0; mapPickRequested = false;
+        ClearObjectSelection(); ObjectRelocator.Cancel();
         pending = null; pendingRemoval = null; removalTarget = null; pendingForm = null; heroTarget = null; HeroForms.Cancel();
         selectedTile = null; confirming = false;
         refresh = true; pan = false;
@@ -1404,6 +1420,44 @@ internal sealed class LevelEditor
                 selectedTile = tile;
                 status = "Selected " + removalTarget.TypeKey + ". Confirm removal.";
             }
+            else if (mapMode == 5)
+            {
+                objectDestination = null;
+                if (tile.Occupied)
+                {
+                    ClearObjectSelection();
+                    selectedTile = tile;
+                    var piece = reader.PieceAt(reader.Point(tile.X, tile.Y));
+                    // Read-only inspection is allowed for protected objects.
+                    string name = Call(Get(piece, "typeId"), "get_Id") as string ?? "piece";
+                    try
+                    {
+                        string key = ValidateEditableProp(live, piece);
+                        if (Call(Get(piece, "pieceId"), "get_Id") is not int id || id < 0)
+                            throw new InvalidOperationException("Prop identity unavailable.");
+                        objectTarget = new RemovalTarget(piece, id, key, tile);
+                        status = "Selected " + name + ". Pick a free destination or remove.";
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        status = "Inspecting " + name + " (read-only).";
+                        log.LogInfo("BMF object selection rejected: " + name + " | " + ex.Message);
+                    }
+                }
+                else if (objectTarget != null)
+                {
+                    ValidateObjectDestination(live, tile.X, tile.Y);
+                    objectDestination = tile;
+                    selectedTile = tile;
+                    status = "Destination selected. Confirm relocation.";
+                }
+                else
+                {
+                    selectedTile = tile;
+                    status = TryGetTileEffectsAt(live, reader.Point(tile.X, tile.Y))
+                        ? "Tile effect present (read-only)." : "Select an occupied destructible prop first.";
+                }
+            }
             else if (mapMode == 3)
             {
                 heroTarget = ValidateHeroTarget(live, reader, tile);
@@ -1416,6 +1470,7 @@ internal sealed class LevelEditor
         catch (Exception ex)
         {
             selectedTile = null; removalTarget = null; heroTarget = null;
+            ClearObjectSelection();
             status = ex.GetBaseException().Message;
             log.LogInfo("BMF level editor map pick: " + status);
         }
@@ -1486,6 +1541,80 @@ internal sealed class LevelEditor
         if (Call(typeId, "get_Id") is not string key || string.IsNullOrWhiteSpace(key))
             throw new InvalidOperationException("Piece type unavailable.");
         return new RemovalTarget(piece, id, key, tile);
+    }
+
+    // Only current registered, living, unowned 1x1 destructible props.
+    // Native POI markers, creatures, NPCs and other authored objects stay protected.
+    internal static string ValidateEditableProp(Context live, object piece)
+    {
+        if (piece is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero ||
+            piece.GetType().FullName != "Jade.GameModel.Piece" ||
+            Get(piece, "isPlayerControlled") is not bool controlled || controlled ||
+            Get(piece, "isDownable") is not bool downable || downable ||
+            Get(piece, "isPOI") is not bool poi || poi ||
+            Get(piece, "isCreatureNonNpc") is not bool creature || creature ||
+            Get(piece, "isAttackableProp") is not bool prop || !prop ||
+            Get(piece, "usesHealth") is not bool health || !health ||
+            Get(piece, "isTransformedPiece") is not bool transformed || transformed ||
+            (Get(piece, "team")?.ToString() is not ("None" or "EnemyOfPlayers")))
+            throw new InvalidOperationException("Only eligible destructible props can be edited.");
+        var player = ModelType("PlayerId");
+        var none = Require(player, "get_None", true, player).Invoke(null, null);
+        if (Call(Get(piece, "ownerId"), "get_Id") is not ulong owner ||
+            Call(none, "get_Id") is not ulong noneId || owner != noneId)
+            throw new InvalidOperationException("Owned pieces are protected.");
+        var pieceType = ModelType("Piece");
+        if (Require(ModelType("PieceHelpers"), "IsDead", true, typeof(bool), pieceType)
+            .Invoke(null, new[] { piece }) is not bool dead || dead)
+            throw new InvalidOperationException("Prop is dead or unavailable.");
+        var footprint = Require(ModelType("PieceSizeHelper"), "GetPieceTileSize", true, ModelType("IntPoint2D"), pieceType)
+            .Invoke(null, new[] { piece });
+        if ((int)Get(footprint, "x") != 1 || (int)Get(footprint, "y") != 1)
+            throw new InvalidOperationException("Only single-tile props can be edited.");
+        var typeId = Get(piece, "typeId");
+        var definitionType = Load("GameDefinitions", "Jade.GameDefinitions.PieceDefinition");
+        var registry = live.Registry;
+        if (registry == null || !ModelType("PieceTypeId").IsInstanceOfType(typeId) ||
+            Require(registry.GetType(), "GetPieceDefinition", false, definitionType, ModelType("PieceTypeId"))
+                .Invoke(registry, new[] { typeId }) is not UObject definition ||
+            !ValidateProp(live, ResolveConfig(live), definition, out _, out _, out string key))
+            throw new InvalidOperationException("Prop definition is not currently eligible.");
+        return key;
+    }
+
+    internal static void ValidateObjectDestination(Context live, int x, int y)
+    {
+        var reader = new BoardReader(live);
+        var point = reader.Point(x, y);
+        if (!reader.Read(x, y).Available || !reader.CanSpawnPieceOnPosition(point) || TryGetTileEffectsAt(live, point))
+            throw new InvalidOperationException("Destination must be a free walkable tile without an effect.");
+    }
+
+    private void ClearObjectSelection()
+    {
+        objectTarget = null; objectDestination = null; pendingObject = null;
+    }
+
+    private void RelocateObject(RemovalTarget target, TileCell destination)
+    {
+        if (mapMode != 5 || !plugin.VerifiedGame || snapshot == null ||
+            !HouseRules.TryGetLevelEditorContext(out var live, out _) || !snapshot.SameSession(live))
+            throw new InvalidOperationException("Object editor session changed.");
+        if (!HouseRules.TryGetLevelEditorPicker(live, out var handler, out var reason))
+            throw new InvalidOperationException(reason);
+        RequireMapIdle(handler);
+        var reader = new BoardReader(live);
+        var piece = reader.PieceAt(reader.Point(target.Tile.X, target.Tile.Y));
+        if (piece == null || piece.Pointer != target.Piece.Pointer ||
+            (int)Call(Get(piece, "pieceId"), "get_Id") != target.Id ||
+            ValidateEditableProp(live, piece) != target.TypeKey)
+            throw new InvalidOperationException("Selected prop moved or changed.");
+        var center = HeroForms.PieceCenter(piece);
+        if ((int)Get(center, "x") != target.Tile.X || (int)Get(center, "y") != target.Tile.Y)
+            throw new InvalidOperationException("Selected prop position changed.");
+        ValidateObjectDestination(live, destination.X, destination.Y);
+        status = ObjectRelocator.Queue(live, piece, target.Tile.X, target.Tile.Y, destination.X, destination.Y);
+        ClearObjectSelection(); selectedTile = null;
     }
 
     // Read the registered physical damage type from the live board's native
@@ -1565,7 +1694,13 @@ internal sealed class LevelEditor
         var reader = new BoardReader(live);
         var tile = reader.Read(command.Target.Tile.X, command.Target.Tile.Y);
         var target = ValidateRemovalTarget(reader, tile);
-        if (!command.Target.SamePiece(target)) throw new InvalidOperationException("Selected piece moved or changed.");
+        if (command.ObjectEdit)
+        {
+            if (mapMode != 5 || command.Target.Id != target.Id || command.Target.Piece.Pointer != target.Piece.Pointer ||
+                ValidateEditableProp(live, target.Piece) != command.Target.TypeKey)
+                throw new InvalidOperationException("Selected prop moved or changed.");
+        }
+        else if (!command.Target.SamePiece(target)) throw new InvalidOperationException("Selected piece moved or changed.");
         if (!HouseRules.TryGetLevelEditorPicker(live, out var handler, out reason)) throw new InvalidOperationException(reason);
         RequireMapIdle(handler);
         var nativeMessage = MakeRemovalRequest(target, PhysicalDamageId(live, handler));
@@ -1583,6 +1718,7 @@ internal sealed class LevelEditor
         send.Invoke(live.Room, new[] { request });
         log.LogInfo("BMF level editor removal damage request submitted: " + target.TypeKey + " at " + tile.X + "," + tile.Y);
         selectedTile = null; removalTarget = null; snapshot = live;
+        ClearObjectSelection();
         status = "Removal damage submitted. Check result; game death/loot rules apply.";
     }
 
@@ -1596,12 +1732,14 @@ internal sealed class LevelEditor
         {
             float width = Math.Min(610f, Screen.width - 24f);
             float x = (Screen.width - width) * 0.5f, y = 10f;
-            var panel = new Rect(x, y, width, 152f);
-            GUI.Box(panel, mapMode == 1 ? ("BMF | Place " + PlacementKind.ToLowerInvariant() + " on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : "BMF | Remove piece from game map");
+            var panel = new Rect(x, y, width, mapMode == 5 ? 180f : 152f);
+            GUI.Box(panel, mapMode == 1 ? ("BMF | Place " + PlacementKind.ToLowerInvariant() + " on game map") : mapMode == 3 ? "BMF | Hero forms (experimental)" : mapMode == 5 ? "BMF | Edit objects" : "BMF | Remove piece from game map");
             bool formWaiting = mapMode == 3 && HeroForms.Waiting;
-            bool ready = !mapPickRequested && pending == null && pendingRemoval == null && pendingForm == null && !formWaiting;
+            bool ready = !mapPickRequested && pending == null && pendingRemoval == null && pendingForm == null && !formWaiting &&
+                !pendingObject.HasValue && (mapMode != 5 || !ObjectRelocator.Waiting);
             GUI.Label(new Rect(x + 12, y + 23, width - 24, 22), mapMode == 1 ?
-                PlacementKind + ": " + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : "Enemies and destructible props only. Normal death effects apply.");
+                PlacementKind + ": " + (selectedEnemy?.Name ?? "(select an item first)") : mapMode == 3 ? "Play as: " + selectedEnemy?.Name + " | Native form, card rules may change." : mapMode == 5 ? (objectTarget == null ? "Select a prop; POIs, traps and creatures are protected." :
+                    "Source: " + objectTarget.TypeKey.Split('|')[0].Trim() + " (" + objectTarget.Tile.X + "," + objectTarget.Tile.Y + ")") : "Enemies and destructible props only. Normal death effects apply.");
             GUI.Label(new Rect(x + 12, y + 45, width - 24, 22), selectedTile == null ?
                 "Middle-click a tile/piece on the 3D game board." : "Selected tile (" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             float half = (width - 30) * 0.5f;
@@ -1617,6 +1755,17 @@ internal sealed class LevelEditor
                 if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), "Confirm removal (damage)"))
                     pendingRemoval = new RemovalCommand(snapshot, removalTarget);
             }
+            else if (ready && mapMode == 5 && objectTarget != null)
+            {
+                if (objectDestination != null && ObjectRelocator.Ready)
+                {
+                    if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), "Confirm relocation"))
+                        pendingObject = (objectTarget, objectDestination);
+                }
+                else GUI.Label(new Rect(x + 18 + half, y + 72, half, 27), ObjectRelocator.Ready ? "Middle-click free destination" : "Relocation binding unavailable");
+                if (GUI.Button(new Rect(x + 12, y + 128, width - 24, 26), "Remove selected prop (damage)"))
+                    pendingRemoval = new RemovalCommand(snapshot, objectTarget, objectEdit: true);
+            }
             else if (ready && mapMode == 3 && heroTarget != null && selectedEnemy != null)
             {
                 if (GUI.Button(new Rect(x + 18 + half, y + 72, half, 27), "Confirm hero form"))
@@ -1624,7 +1773,7 @@ internal sealed class LevelEditor
             }
             else GUI.Label(new Rect(x + 18 + half, y + 72, half, 27), "Select an eligible target");
             GUI.Label(new Rect(x + 12, y + 102, width - 24, 25), mapMode == 3 && status.StartsWith("Hero form request submitted", StringComparison.Ordinal) ? HeroForms.Status : status);
-            GUI.Label(new Rect(x + 12, y + 128, width - 24, 20), "Disposable local solo only | F10 cancels and closes");
+            GUI.Label(new Rect(x + 12, y + (mapMode == 5 ? 156 : 128), width - 24, 20), "Disposable local solo only | F10 cancels and closes");
             var e = Event.current;
             if (ready && e != null && e.type == EventType.MouseDown && e.button == 2 && !panel.Contains(e.mousePosition))
             {
@@ -1654,7 +1803,7 @@ internal sealed class LevelEditor
             void Label(float top, string value) => GUI.Label(new Rect(x + 15, y + top, inner, 22), value);
             bool Button(float top, float l, float w, string value) => GUI.Button(new Rect(x + l, y + top, w, 24), value);
             Label(91, "Runtime level editor | Disposable local solo only; back up saves.");
-            float actionWidth = inner / 4f;
+            float actionWidth = inner / 5f;
             if (Button(115, 15, actionWidth - 3, "Refresh"))
             { refresh = true; pan = confirming = false; pending = null; }
             if (Button(115, 15 + actionWidth, actionWidth - 3, "Place on map"))
@@ -1668,7 +1817,12 @@ internal sealed class LevelEditor
                 if (snapshot != null && !refresh && !pan) { BeginMapTool(2); return; }
                 status = "Refresh the current solo board first.";
             }
-            if (Button(115, 15 + 3 * actionWidth, actionWidth - 3, PlacementCategory))
+            if (Button(115, 15 + 3 * actionWidth, actionWidth - 3, "Edit objects"))
+            {
+                if (snapshot != null && !refresh && !pan) { BeginMapTool(5); return; }
+                status = "Refresh the current solo board first.";
+            }
+            if (Button(115, 15 + 4 * actionWidth, actionWidth - 3, PlacementCategory))
             {
                 if (showPois) { showPois = false; showTraps = false; showProps = false; }
                 else if (showTraps) { showTraps = false; showProps = false; showPois = true; }

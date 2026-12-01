@@ -1,0 +1,302 @@
+using System.Reflection;
+using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes;
+using IEnumerator = Il2CppSystem.Collections.IEnumerator;
+
+namespace Battlemarked.ModFramework;
+
+// Object relocation is independent of automatic hero movement. The existing native
+// debug request routes a single validated prop move through the simulation runner.
+internal static class ObjectRelocator
+{
+    private static ModuleContext ctx;
+    private static int mainThread;
+    private static Type requestType, commandType, handlerType, interactType, requestIdType, handlerInterface;
+    private static MethodInfo forceMove, makeContext;
+    private static MemberInfo coroutineMember;
+    private static Type animationType, hierarchyType;
+    private static object direct, noCorrection;
+    private static Command pending;
+    internal static string Status { get; private set; } = "Native object editor unavailable.";
+    private sealed class Command
+    {
+        internal LevelEditor.Context Context;
+        internal string Token, Session, TypeKey, Level;
+        internal IntPtr ViewPiece;
+        internal ulong Host;
+        internal int Id, X, Y, DestX, DestY;
+        internal DateTime Expires;
+        internal Il2CppObjectBase Handler, Helper, State;
+    }
+
+    private static Type Load(string asm, string type) => Assembly.Load(new AssemblyName(asm)).GetType(type, true);
+    private static Type Model(string name) => Load("Jade.GameModel", "Jade.GameModel." + name);
+    private static Type Logic(string name) => Load("GameLogic", "Jade.GameLogic." + name);
+    private static Type Definition(string name) => Load("GameDefinitions", "Jade.GameDefinitions." + name);
+    private static object Get(object obj, string name) => DebugWorkspace.ReadMember(obj, name);
+    private static object Call(object obj, string name) => DebugWorkspace.Call(obj, name);
+    private static bool CaptureAllowed => ctx != null && Plugin.Instance?.VerifiedGame == true &&
+        Environment.CurrentManagedThreadId == mainThread;
+    internal static bool Ready => CaptureAllowed && forceMove != null &&
+        Plugin.Instance?.DeveloperModeEnabled == true;
+    private static MethodInfo Exact(Type type, string name, bool isStatic, Type result, params Type[] args)
+    {
+        var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic |
+            (isStatic ? BindingFlags.Static : BindingFlags.Instance), null, args, null);
+        if (method == null || method.IsAbstract || method.ContainsGenericParameters || method.ReturnType != result)
+            throw new InvalidOperationException("Object editor binding missing: " + type.Name + "." + name);
+        return method;
+    }
+    private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(ObjectRelocator).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static));
+    private static Il2CppObjectBase Cast(object value, Type type)
+    {
+        if (value is not Il2CppObjectBase obj || obj.Pointer == IntPtr.Zero) return null;
+        if (type.IsInstanceOfType(obj)) return obj;
+        var cast = LevelEditor.FindCast(type).Invoke(obj, null) as Il2CppObjectBase;
+        return cast != null && cast.Pointer == obj.Pointer && type.IsInstanceOfType(cast) ? cast : null;
+    }
+    private static bool SameNative(object a, object b) => a is Il2CppObjectBase x && b is Il2CppObjectBase y &&
+        x.Pointer != IntPtr.Zero && x.Pointer == y.Pointer;
+    private static Type MemberType(MemberInfo member) => member is PropertyInfo p ? p.PropertyType :
+        member is FieldInfo f ? f.FieldType : null;
+
+    internal static void Attach(ModuleContext context)
+    {
+        Stop();
+        try
+        {
+            mainThread = Environment.CurrentManagedThreadId;
+            requestType = Load("Jade.Messaging", "Jade.Messaging.IRequest");
+            commandType = Load("Jade.Messaging", "Jade.Messaging.RequestDebugCommand");
+            requestIdType = Load("Jade.Messaging", "Jade.Messaging.RequestID");
+            handlerInterface = Logic("IRequestHandler");
+            handlerType = Logic("RequestHandlerDebugCommand");
+            interactType = Logic("RequestHandlerInteract");
+            var runner = Logic("GameLogicRunner");
+            var helper = Logic("TeleportPieceHelper");
+            var piece = Model("Piece");
+            var point = Model("IntPoint2D");
+            var actionContext = Definition("ActionContext");
+            animationType = Definition("TeleportAnimationUseDefaultTeleport");
+            // Native type lives in GameDefinitions.dll despite its GameLogic namespace.
+            hierarchyType = Load("GameDefinitions", "Jade.GameLogic.ActionHierarchyNode");
+            makeContext = Exact(Logic("PieceOverlapResolutionHelper"), "CreateActionContext", true, actionContext, piece, point);
+            var expected = new[] { piece, point, Definition("TeleportAnimationBase"), actionContext, hierarchyType };
+            foreach (var method in helper.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                if (method.Name != "ForceMovePiece" || method.IsAbstract || method.ContainsGenericParameters) continue;
+                var p = method.GetParameters();
+                if (p.Length != 7 || !p.Take(5).Select(a => a.ParameterType).SequenceEqual(expected) ||
+                    !p[5].ParameterType.IsEnum || p[5].ParameterType.Name != "TeleportPathingMode" ||
+                    !p[6].ParameterType.IsEnum || p[6].ParameterType.Name != "TeleportCorrectionMode") continue;
+                if (forceMove != null) throw new InvalidOperationException("Ambiguous native force movement.");
+                forceMove = method;
+                direct = Enum.Parse(p[5].ParameterType, "TeleportDirectly");
+                noCorrection = Enum.Parse(p[6].ParameterType, "DoNotCorrect");
+            }
+            if (forceMove == null) throw new InvalidOperationException("Native force movement signature unavailable.");
+            // Verified metadata: ValueTuple<System.Collections.IEnumerator,
+            // Jade.Utils.IProgressMarker>. Native ForceMoveSinglePieceActionExecutor
+            // returns Item1 to its action runner. We do the same.
+            var result = forceMove.ReturnType;
+            const BindingFlags members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            coroutineMember = (MemberInfo)result.GetProperty("Item1", members) ?? result.GetField("Item1", members);
+            var progress = (MemberInfo)result.GetProperty("Item2", members) ?? result.GetField("Item2", members);
+            if (result.Name != "ValueTuple`2" || MemberType(coroutineMember) != typeof(IEnumerator) ||
+                MemberType(progress)?.FullName != "Jade.Utils.IProgressMarker")
+                throw new InvalidOperationException("Native movement coroutine result signature unavailable.");
+            if (animationType.GetConstructor(Type.EmptyTypes) == null || hierarchyType.GetConstructor(new[] { typeof(string) }) == null)
+                throw new InvalidOperationException("Native movement animation or hierarchy unavailable.");
+            var process = Exact(runner, "ProcessRequest", false, typeof(void), requestType);
+            var handle = Exact(handlerType, "HandleRequest", false, typeof(IEnumerator), requestType);
+            context.Patches.Patch(process, prefix: Hook(nameof(CaptureRunner)));
+            context.Patches.Patch(handle, prefix: Hook(nameof(HandleCommand)));
+            ctx = context;
+            Status = "Native object editor ready.";
+            context.Log.LogInfo("BMF object editor: native request and force-movement bindings attached.");
+        }
+        catch (Exception ex)
+        {
+            Stop();
+            Status = "Object editor unavailable: " + ex.GetBaseException().Message;
+            context.Log.LogWarning("BMF " + Status);
+        }
+    }
+
+    internal static bool Waiting
+    {
+        get
+        {
+            if (pending != null && (!Ready || DateTime.UtcNow > pending.Expires))
+            {
+                pending = null;
+                Status = "Object relocation cancelled or timed out.";
+            }
+            return pending != null;
+        }
+    }
+    internal static void Cancel() { pending = null; }
+    internal static void Stop() { Cancel(); ctx = null; forceMove = null; makeContext = null; coroutineMember = null; }
+
+    private static int Id(object piece) => (int)Call(Get(piece, "pieceId"), "get_Id");
+    private static object Point(int x, int y) => Model("IntPoint2D").GetConstructor(new[] { typeof(int), typeof(int) })
+        ?.Invoke(new object[] { x, y }) ?? throw new InvalidOperationException("Native grid point unavailable.");
+    private static object PieceAt(object board, object point)
+    {
+        var args = new[] { board, point, (object)null };
+        return Exact(Model("BoardHelpers"), "TryGetPieceAtPoint", true, typeof(bool), Model("Board"), Model("IntPoint2D"), Model("Piece").MakeByRefType())
+            .Invoke(null, args) is bool found && found ? args[2] : null;
+    }
+    private static string Session(object state) => Get(state, "sessionId") as string;
+    private static string Level(object board) => Get(board, "currentLevelSceneName") as string;
+    private static bool MatchState(object state, Command command) =>
+        !string.IsNullOrWhiteSpace(command.Session) && Session(state) == command.Session &&
+        Call(Get(state, "hostPlayerId"), "get_Id") is ulong host && host == command.Host &&
+        !string.IsNullOrWhiteSpace(command.Level) && Level(Get(state, "board")) == command.Level;
+
+    internal static string Queue(LevelEditor.Context context, Il2CppObjectBase piece, int x, int y, int destX, int destY)
+    {
+        if (!Ready || Waiting) throw new InvalidOperationException("Object relocation not ready.");
+        if (!HouseRules.TryGetLevelEditorContext(out var live, out var reason) || !context.SameSession(live))
+            throw new InvalidOperationException("Object relocation rejected: " + reason);
+        var command = new Command
+        {
+            Context = live, Token = "bmf-object-relocate-" + Guid.NewGuid().ToString("N"),
+            Session = Session(live.State), Host = (ulong)Call(Get(live.State, "hostPlayerId"), "get_Id"),
+            Level = Level(live.Board), Id = Id(piece), TypeKey = LevelEditor.ValidateEditableProp(live, piece),
+            ViewPiece = piece.Pointer, X = x, Y = y, DestX = destX, DestY = destY,
+            Expires = DateTime.UtcNow.AddSeconds(15)
+        };
+        ValidateSource(live, PieceAt(live.Board, Point(x, y)), command, true);
+        LevelEditor.ValidateObjectDestination(live, destX, destY);
+        return Submit(live, command);
+    }
+
+    private static void ValidateSource(LevelEditor.Context context, object piece, Command command, bool isView)
+    {
+        if (piece is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero ||
+            (isView && native.Pointer != command.ViewPiece) || Id(piece) != command.Id ||
+            LevelEditor.ValidateEditableProp(context, piece) != command.TypeKey)
+            throw new InvalidOperationException("Selected prop moved or changed.");
+        var pos = HeroForms.PieceCenter(piece);
+        if ((int)Get(pos, "x") != command.X || (int)Get(pos, "y") != command.Y)
+            throw new InvalidOperationException("Selected prop position changed.");
+    }
+
+    private static string Submit(LevelEditor.Context live, Command command)
+    {
+        if (!MatchState(live.State, command)) throw new InvalidOperationException("Session identity unavailable.");
+        if (Call(live.Room, "get_HasRequestsInQueue") is not bool busy || busy)
+            throw new InvalidOperationException("Local request queue busy; retry when idle.");
+        var message = commandType.GetConstructor(new[] { typeof(string) })?.Invoke(new object[] { command.Token });
+        var request = LevelEditor.CheckedRequest(message, commandType, requestType);
+        var send = Exact(Load("Jade.Networking", "Jade.Networking.LocalNetworkRoom"), "Send", false, typeof(void), requestType);
+        if (!Ready || !HouseRules.TryGetLevelEditorContext(out var final, out _) || !live.SameSession(final))
+            throw new InvalidOperationException("Session changed before move dispatch.");
+        pending = command;
+        Status = "Object relocation submitted; waiting for game.";
+        try { send.Invoke(live.Room, new[] { request }); }
+        catch { pending = null; throw; }
+        ctx.Log.LogInfo("BMF object relocation request submitted: " + command.TypeKey + " to " + command.DestX + "," + command.DestY);
+        return Status;
+    }
+
+    private static bool Matches(object request, Command command)
+    {
+        var msg = Cast(request, commandType);
+        return msg != null && Call(msg, "get_Command") is string token && token == command.Token;
+    }
+    private static Il2CppObjectBase Handler(object dictionary, string key, Type type)
+    {
+        var args = new[] { Enum.Parse(requestIdType, key), (object)null };
+        var lookup = Exact(dictionary.GetType(), "TryGetValue", false, typeof(bool), requestIdType, handlerInterface.MakeByRefType());
+        return lookup.Invoke(dictionary, args) is bool found && found ? Cast(args[1], type) : null;
+    }
+    private static void CaptureRunner(object __instance, object __0)
+    {
+        var command = pending;
+        if (command == null || !Ready) return;
+        try
+        {
+            if (!Matches(__0, command) || DateTime.UtcNow > command.Expires) return;
+            // Only read the live runner for our exact request. Native fallback
+            // runners are followed in their normal dispatch order, bounded.
+            Il2CppObjectBase debug = null, interact = null;
+            var runner = __instance as Il2CppObjectBase;
+            var visited = new HashSet<IntPtr>();
+            for (int i = 0; i < 8 && runner != null && runner.Pointer != IntPtr.Zero && visited.Add(runner.Pointer); i++)
+            {
+                var dictionary = Get(runner, "requestHandlers");
+                debug ??= Handler(dictionary, "DebugCommand", handlerType);
+                interact ??= Handler(dictionary, "Interact", interactType);
+                if (debug != null && interact != null) break;
+                runner = Get(runner, "runnerForRequestIDontKnowOf") as Il2CppObjectBase;
+            }
+            if (debug == null || interact == null)
+            {
+                ctx.Log.LogWarning("BMF object editor: matching native debug/interact handlers unavailable.");
+                return;
+            }
+            var state = Cast(Get(interact, "gameState"), Model("GameState"));
+            var helper = Cast(Get(interact, "teleportPieceHelper"), Logic("TeleportPieceHelper"));
+            if (state == null || helper == null || !MatchState(state, command) || !SameNative(Get(helper, "gameState"), state))
+            {
+                ctx.Log.LogWarning("BMF object editor: native room state or teleport helper did not match.");
+                return;
+            }
+            command.Handler = debug; command.State = state; command.Helper = helper;
+        }
+        catch (Exception ex) { ctx?.Log.LogWarning("BMF object editor runner capture: " + ex.GetBaseException().Message); }
+    }
+
+    private static bool HandleCommand(object __instance, object __0, ref IEnumerator __result)
+    {
+        var command = pending;
+        if (command == null || !Ready) return true;
+        try
+        {
+            if (!Matches(__0, command)) return true;
+            pending = null; // Consume exactly once before any native action.
+            if (DateTime.UtcNow > command.Expires ||
+                !HouseRules.TryGetLevelEditorContext(out var live, out _) || !command.Context.SameSession(live) ||
+                !MatchState(live.State, command) || command.State == null || command.Helper == null ||
+                !SameNative(command.Handler, __instance) || !MatchState(command.State, command) ||
+                !SameNative(Get(command.Helper, "gameState"), command.State) ||
+                !HeroFormPersistence.MatchesStage(command.State, live.State))
+                throw new InvalidOperationException("Native object relocation request does not match the confirmed solo session.");
+            var board = Get(command.State, "board");
+            if (Call(board, "get_IsLoaded") is not bool loaded || !loaded)
+                throw new InvalidOperationException("Native board not loaded.");
+            var piece = PieceAt(board, Point(command.X, command.Y));
+            ValidateSource(live, PieceAt(live.Board, Point(command.X, command.Y)), command, true);
+            LevelEditor.ValidateObjectDestination(live, command.DestX, command.DestY);
+            if (board is not Il2CppObjectBase nativeBoard || Get(board, "tileSet") is not Il2CppObjectBase tiles)
+                throw new InvalidOperationException("Authoritative board unavailable.");
+            var simulation = new LevelEditor.Context(live.Scene, live.Model, command.State, nativeBoard, tiles,
+                live.Room, live.Registry, null);
+            ValidateSource(simulation, piece, command, false);
+            LevelEditor.ValidateObjectDestination(simulation, command.DestX, command.DestY);
+            var destination = Point(command.DestX, command.DestY);
+            var action = makeContext.Invoke(null, new[] { piece, destination });
+            var animation = Activator.CreateInstance(animationType);
+            var hierarchy = Activator.CreateInstance(hierarchyType, new object[] { "bmf-object-relocate" });
+            // Native simulation retains the piece ID and operates its usual
+            // movement/interaction/view events. No path or correction to a
+            // different tile is requested.
+            var result = forceMove.Invoke(command.Helper, new[] { piece, destination, animation, action, hierarchy, direct, noCorrection });
+            var coroutine = coroutineMember is PropertyInfo property ? property.GetValue(result) : ((FieldInfo)coroutineMember).GetValue(result);
+            __result = Cast(coroutine, typeof(IEnumerator)) as IEnumerator;
+            if (__result == null) throw new InvalidOperationException("Native move coroutine unavailable.");
+            Status = "Native prop relocation accepted; check arrival.";
+            ctx.Log.LogInfo("BMF object editor: native force movement coroutine returned.");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            pending = null;
+            Status = "Move rejected: " + ex.GetBaseException().Message;
+            ctx?.Log.LogWarning("BMF " + Status);
+            return true;
+        }
+    }
+}

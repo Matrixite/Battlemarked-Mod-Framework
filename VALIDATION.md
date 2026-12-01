@@ -1,4 +1,10 @@
-# v0.6.56-alpha validation
+# v0.6.57-alpha validation
+
+## v0.6.57 object editor: selection, relocation and removal
+
+The user's v0.6.56 log (2026-12-01 19:09) confirms two eligible POI mappings, zero unreadable/omitted entries, seven native placement submissions and continued detection of 32 traps. The user explicitly confirmed opening the placed chests and using healing fountains works as intended.
+
+The new prop-only tool uses the native board hit-test and existing damage removal, with separate source and destination selection. It validates the live registered eligible definition, unowned/non-POI/non-creature/non-downable living piece and one-tile footprint; relocation matches identity/position and checks both board copies using the previously verified generic native ForceMovePiece signature via the scoped debug request. No manual enemy movement or POI/trap mutation is enabled. Source-contract tests were added before implementation and failed for the missing feature. Native acceptance is pending: load a disposable solo board, place a prop, edit it, verify its original tile is clear and the prop is visible/interactable at its destination; reject occupied/effect tiles and protected chests/heroes/enemies; verify removal and existing placement/hero relocation still work. All 122 development source-contract checks and 13 release checks pass. The test environment lacks the Windows game and SDK.
 
 ## v0.6.56 interactable catalogue generic binding
 
