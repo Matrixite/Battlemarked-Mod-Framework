@@ -614,9 +614,34 @@ internal sealed class LevelEditor
         var selection = Get(context.State, "scenarioSelection");
         if (!campaignType.IsInstanceOfType(campaign) || !selectionType.IsInstanceOfType(selection))
             throw new InvalidOperationException("Current scenario selection unavailable.");
+        // Native metadata v39 token 0x060017CC is a generic method:
+        // bool TryGetScenarioStepDefinition<T>(ScenarioSelectionData, out T)
+        // where T : ScenarioStepDefinition. A non-generic exact lookup cannot
+        // bind the open T& parameter. Close the unique verified signature.
+        MethodInfo lookup = null;
+        if (!baseStep.IsAssignableFrom(levelType))
+            throw new InvalidOperationException("Unexpected level scenario definition hierarchy.");
+        foreach (var method in campaignType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (method.Name != "TryGetScenarioStepDefinition" || method.IsStatic || method.IsAbstract ||
+                !method.IsGenericMethodDefinition || method.ReturnType != typeof(bool)) continue;
+            var generic = method.GetGenericArguments();
+            var parameters = method.GetParameters();
+            if (generic.Length != 1 || parameters.Length != 2 ||
+                parameters[0].ParameterType != selectionType ||
+                parameters[1].ParameterType != generic[0].MakeByRefType()) continue;
+            if (lookup != null) throw new InvalidOperationException("Ambiguous native generic scenario lookup.");
+            var closed = method.MakeGenericMethod(levelType);
+            var closedParameters = closed.GetParameters();
+            if (closed.ContainsGenericParameters || closedParameters[0].ParameterType != selectionType ||
+                closedParameters[1].ParameterType != levelType.MakeByRefType())
+                throw new InvalidOperationException("Closed native level lookup signature unavailable.");
+            lookup = closed;
+        }
+        if (lookup == null)
+            throw new InvalidOperationException("Exact generic binding unavailable: CampaignRegistry.TryGetScenarioStepDefinition<T>.");
         var args = new[] { selection, (object)null };
-        if (Require(campaignType, "TryGetScenarioStepDefinition", false, typeof(bool),
-            selectionType, baseStep.MakeByRefType()).Invoke(campaign, args) is not bool found || !found ||
+        if (lookup.Invoke(campaign, args) is not bool found || !found ||
             args[1] is not Il2CppObjectBase native || native.Pointer == IntPtr.Zero ||
             FindCast(levelType).Invoke(native, null) is not UObject step || step == null || step.Pointer != native.Pointer)
             throw new InvalidOperationException("Current level scenario definition unavailable.");
@@ -633,29 +658,36 @@ internal sealed class LevelEditor
     // current native registry definitions. Only ordinary native use actions
     // are eligible; never add encounters, exits or synthetic interactions.
     private static bool ValidatePoi(Context context, UObject config, Il2CppObjectBase interactions,
-        UObject definition, out string key)
+        UObject definition, out string key, out string rejection)
     {
         key = null;
+        rejection = "Missing live piece registry, classification config or piece definition";
         var defType = PoiType("PieceDefinition");
         var idType = ModelType("PieceTypeId");
         if (context.Registry == null || config == null || definition == null ||
             !defType.IsInstanceOfType(definition)) return false;
+        rejection = "Invalid registered piece ID";
         var id = Call(definition, "get_PieceTypeId");
         if (!idType.IsInstanceOfType(id) || Call(id, "get_Id") is not string name || string.IsNullOrWhiteSpace(name) ||
             Call(id, "get_Guid") is not string guid || string.IsNullOrWhiteSpace(guid)) return false;
+        rejection = "Player-controlled or downable definition";
         if (Call(definition, "get_PlayerControllable") is not bool player || player ||
             Call(definition, "get_IsDownable") is not bool downable || downable) return false;
+        rejection = "Piece definition is not the current registry entry";
         var registry = context.Registry;
         if (registry.GetType().FullName != "Jade.GameDefinitions.PieceRegistry" ||
             Require(registry.GetType(), "GetPieceDefinition", false, defType, idType).Invoke(registry, new[] { id })
             is not UObject registered || registered == null || registered != definition) return false;
+        rejection = "Creature or NPC";
         var qualitiesType = PoiType("PieceQualities");
         var qualities = Constructor(qualitiesType, defType, ConfigType()).Invoke(new object[] { definition, config });
         if (Get(qualities, "isCreature") is not bool creature || creature ||
             Get(qualities, "isNPC") is not bool npc || npc) return false;
+        rejection = "Not a single-tile piece";
         var footprint = HeroForms.FormFootprint(definition, 0f);
         if ((int)Get(footprint, "x") != 1 || (int)Get(footprint, "y") != 1) return false;
 
+        rejection = "No native interactions";
         var interactionType = PoiType("InteractionDefinition");
         var interactionIdType = ModelType("InteractionId");
         var single = PoiType("SingleUseInteractionDefinition");
@@ -665,20 +697,24 @@ internal sealed class LevelEditor
         if (count == 0) return false;
         for (int i = 0; i < count; i++)
         {
+            rejection = "Missing or unregistered interaction";
             if (NativeIndexedItem(list, item, i) is not UObject interaction || interaction == null) return false;
             var interactionId = Call(interaction, "get_InteractionId");
             if (!interactionIdType.IsInstanceOfType(interactionId) ||
                 Require(PoiType("InteractionRegistry"), "GetInteractionDefinition", false, interactionType, interactionIdType)
                     .Invoke(interactions, new[] { interactionId }) is not UObject registeredInteraction ||
                 registeredInteraction == null || registeredInteraction != interaction) return false;
+            rejection = "Unsupported interaction type: " + interaction.name;
             object action;
             if (FindCast(single).Invoke(interaction, null) is Il2CppObjectBase one && one.Pointer == interaction.Pointer)
                 action = Call(one, "get_ActionDefinitionToExecute");
             else if (FindCast(multiple).Invoke(interaction, null) is Il2CppObjectBase many && many.Pointer == interaction.Pointer)
                 action = Call(many, "get_ActionOnUse");
             else return false;
+            rejection = "Missing native interaction action: " + interaction.name;
             if (action == null || Call(action, "get_ActionDefinition") is not UObject nativeAction || nativeAction == null) return false;
         }
+        rejection = null;
         key = name + " | " + guid;
         return true;
     }
@@ -703,7 +739,7 @@ internal sealed class LevelEditor
         var config = ResolveConfig(context);
         var results = new List<Enemy>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        int unreadable = 0;
+        int unreadable = 0, candidates = 0, omitted = 0;
         var inspectedMappings = new HashSet<(IntPtr, string, string)>();
         var mappingType = PoiType("POISceneElementsPrefabs");
         var elementType = PoiType("POISceneElement");
@@ -732,8 +768,20 @@ internal sealed class LevelEditor
                     if (kind == null || kind.GetType() != poiType || !poiType.IsEnum) continue;
                     string kindName = kind.ToString();
                     if (kindName != "Chest" && kindName != "HealingFountain") continue;
-                    if (Get(element, "pieceDefinition") is not UObject def || !ValidatePoi(context, config, interactions, def, out string key))
+                    candidates++;
+                    if (Get(element, "pieceDefinition") is not UObject def || def == null)
+                    {
+                        omitted++;
+                        if (candidates <= 32) log.LogInfo("BMF level editor POI catalogue: " + kindName + " | omitted: missing piece definition");
                         continue;
+                    }
+                    if (!ValidatePoi(context, config, interactions, def, out string key, out string rejection))
+                    {
+                        omitted++;
+                        if (candidates <= 32) log.LogInfo("BMF level editor POI catalogue: " + kindName + " " + def.name + " | omitted: " + rejection);
+                        continue;
+                    }
+                    if (candidates <= 32) log.LogInfo("BMF level editor POI catalogue: " + kindName + " " + def.name + " | eligible");
                     string label = kindName == "Chest" ? "Treasure chest" : "Healing fountain";
                     // A fountain does not need chest-specific loot variants.
                     var entryLoot = kindName == "Chest" ? lootId : PoiLootId(null);
@@ -798,7 +846,9 @@ internal sealed class LevelEditor
         if (levelPois is UObject levelAsset && levelAsset != null)
             InspectDefinitions(Get(levelPois, "poiDefinitions"));
         results.Sort(CompareEnemies);
-        log.LogInfo("BMF level editor: " + results.Count + " registered chests/fountains; " + unreadable + " unreadable mappings or entries.");
+        log.LogInfo("BMF level editor: " + results.Count + " registered chests/fountains; " + inspectedMappings.Count +
+            " mappings inspected; " + candidates + " chest/fountain candidates; " + omitted + " omitted; " +
+            unreadable + " unreadable mappings or entries.");
         return results;
     }
 

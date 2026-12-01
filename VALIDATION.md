@@ -1,4 +1,10 @@
-# v0.6.55-alpha validation
+# v0.6.56-alpha validation
+
+## v0.6.56 interactable catalogue generic binding
+
+The user's v0.6.55 BepInEx log confirms the update loaded and repeatedly failed with "Exact binding unavailable: CampaignRegistry.TryGetScenarioStepDefinition". It still reports 162 enemies, 27 props and 32 traps. The supplied v39 metadata method record 86401 / token 0x060017CC has generic container index 1612 (method-owned, one parameter); generic parameter index 1961 is T and its constraint type index 48503 is ScenarioStepDefinition. The actual native method is TryGetScenarioStepDefinition<T>(ScenarioSelectionData, out T). The old non-generic Require lookup cannot match it. The new lookup checks the exact open generic signature, closes it on LevelScenarioStepDefinition and verifies the final parameter types, return type, unique method and current game session before accepting the native object. Every existing piece/interaction eligibility and local dispatch guard is unchanged. Bounded candidate diagnostics expose additional reasons if no eligible mapping exists.
+
+Both new source-contract checks fail against v0.6.55 and pass after correction; all 119 development source checks and 13 release checks pass. Windows compilation, native generic invocation and in-game interactions are pending. Test in a disposable local solo board; Refresh and select Interactables, check chest/fountain candidates, placement and native use. If still empty, attach the new log with the catalogue summary and any skipped mapping/candidate messages.
 
 ## v0.6.55 chest and healing fountain placement
 

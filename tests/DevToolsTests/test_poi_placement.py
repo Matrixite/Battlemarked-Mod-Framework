@@ -15,6 +15,26 @@ class PoiPlacementTests(unittest.TestCase):
             self.assertIn(token, scan)
         self.assertNotIn('Resources.FindObjectsOfTypeAll', scan)
 
+    def test_scenario_lookup_closes_the_native_generic_parameter(self):
+        # Metadata v39: method 86401 has a one-parameter generic container,
+        # constrained to ScenarioStepDefinition; output parameter is T&.
+        # A non-generic Require lookup cannot find this method.
+        s = SRC.read_text()
+        section = s[s.index("private static UObject PoiStep("):s.index("private static bool ValidatePoi(")]
+        self.assertIn("IsGenericMethodDefinition", section)
+        self.assertIn("GetGenericArguments()", section)
+        self.assertIn("MakeGenericMethod(levelType)", section)
+        self.assertIn("levelType.MakeByRefType()", section)
+        self.assertIn("selectionType", section)
+        self.assertIn("ReturnType != typeof(bool)", section)
+        self.assertNotIn('Require(campaignType, "TryGetScenarioStepDefinition"', section)
+
+    def test_empty_poi_catalogue_reports_candidate_rejections(self):
+        s = SRC.read_text()
+        section = s[s.index("private static bool ValidatePoi("):s.index("private void ScanTraps(")]
+        for token in ("out string rejection", "POI catalogue", "omitted:", "registered chests/fountains", "mappings inspected"):
+            self.assertIn(token, section)
+
     def test_native_request_has_poi_and_loot(self):
         s = SRC.read_text()
         data = s[s.index("private static object MakeSpawnData"):s.index("internal static object CheckedRequest")]
