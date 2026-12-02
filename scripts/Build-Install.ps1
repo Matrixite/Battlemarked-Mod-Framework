@@ -250,4 +250,8 @@ if ($PSCmdlet.ShouldProcess($dest, 'Install build outputs with rollback snapshot
         Write-Host "Installed to $dest. Existing configuration, health ledger and game saves were not changed."
     }
     finally { $installGate.Dispose() }
+    try {
+        & (Join-Path $PSScriptRoot 'Install-ExternalEditor.ps1') -GameDir $GameDir -Dotnet $dotnetCommand.Source
+    }
+    catch { Write-Warning ("External editor build failed (framework installation succeeded): " + $_.Exception.Message) }
 }

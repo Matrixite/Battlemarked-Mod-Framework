@@ -1,4 +1,10 @@
-# v0.6.71-alpha validation
+# v0.6.72-alpha validation
+
+## v0.6.72 native C# editor
+
+Replace new HTML extraction with an optional Windows companion .NET 8 WPF build after DLL installation/rollback has completed. Stage and verify companion outputs before moving the separate versioned folder; preserve previous editors and JSON files. Retain source and build logs on compiler failure. Schema-1 JSON read/write is bounded, validates coordinates, walls, assets and occupancy; new maps retain the catalogue. The WPF viewport batches tile/wall geometry, renders stand-ins for planned objects, maps ray hits to tile/object anchors, and supports orbit/pan/zoom. No native assets, game write/import or custom adventure generation are added.
+
+143 development and 14 release contracts pass. The new dependency-free C# plan test project can be run with `dotnet run --project tools/LevelEditor3D.Tests/BMF.LevelEditor.Tests.csproj`. This runner has no .NET SDK, Windows desktop assemblies or WPF runtime; the C# executable, installer and live 3D interaction must be verified on Windows. The companion build is intentionally non-fatal to the framework update.
 
 ## v0.6.71 external planning editor
 

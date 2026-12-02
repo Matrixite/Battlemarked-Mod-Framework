@@ -49,29 +49,9 @@ internal static class ExternalLevelEditor
     }
 
     private static string DirectoryPath => Path.Combine(BepInEx.Paths.ConfigPath,"BattlemarkedModFramework","BMF-LevelEditor");
-    internal static string InstallEditor()
-    {
-        Directory.CreateDirectory(DirectoryPath);
-        string path=Path.Combine(DirectoryPath,"LevelEditor-v"+Framework.Version+".html");
-        if (File.Exists(path)) return path;
-        using var resource=typeof(ExternalLevelEditor).Assembly.GetManifestResourceStream("BMF.LevelEditor.html")
-            ?? throw new InvalidOperationException("Bundled external editor missing.");
-        // Use a unique temp file; avoid replacing user-created files or leaving a partial HTML.
-        string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try
-        {
-            using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                resource.CopyTo(output);
-            try { File.Move(temp,path); }
-            catch(IOException) { if(!File.Exists(path)) throw; }
-        }
-        finally { if(File.Exists(temp)) File.Delete(temp); }
-        return path;
-    }
-
     internal static string Export(Plan plan)
     {
-        InstallEditor();
+        Directory.CreateDirectory(DirectoryPath);
         string path=Path.Combine(DirectoryPath,"Board-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".bmf-level.json");
         byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(plan,new JsonSerializerOptions { PropertyNamingPolicy=JsonNamingPolicy.CamelCase,WriteIndented=true });
         string temp=path+".tmp";
