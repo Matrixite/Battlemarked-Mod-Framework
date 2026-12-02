@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.68-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.69-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,10 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.69 — Terrain placement scale correction
+
+The v0.6.68 game log confirmed that the catalogue found 54 assemblies but placement repeatedly failed at the combined availability/size guard. The editor now fits a complete terrain assembly uniformly to the selected size (1, 2, 4 or 8 tiles along its largest dimension; default 2), rather than rejecting large native assets. Use the Size button in Terrain mode or the placement toolbar before confirming. A native fractional board-position sample is used when an adjacent tile cannot establish the board scale; the bounded current grid is also available as a fallback. Terrain stays visual-only, and the same session, free-tile and ownership checks remain in effect.
 
 ## v0.6.68 — Native terrain scenery catalogue (experimental)
 

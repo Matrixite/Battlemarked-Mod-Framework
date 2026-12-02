@@ -1,4 +1,10 @@
-# v0.6.68-alpha validation
+# v0.6.69-alpha validation
+
+## v0.6.69 terrain fit
+
+The user-supplied v0.6.68 log (2026-12-02 13:29:54) records 54 complete visual assemblies from 4096 renderers, zero unreadable, and eleven repeated rejections from the generic eight-tile/availability guard. It does not identify which condition failed. Replace the upper native dimension rejection with uniform root scale = requested tiles * measured world tile spacing / largest assembly dimension. The selected size is captured in the confirmed command. Lower the finite spacing threshold, prefer native adjacent centres, then sample the verified BoardPresenterCommon.SubTileBoardPositionToWorld(Vector2) signature within the selected tile, and if needed inspect a bounded grid for a valid scale. The source root need not survive if all referenced mesh/material assets are valid. Log actual bounds, tile spacing, requested size and applied scale; invalid dimensions or unavailable scale receive separate errors. No movement/terrain gameplay changes.
+
+One new regression contract failed before implementation and passes afterward. All 139 development and 14 release checks pass. Windows compilation and live sizing require user validation.
 
 ## v0.6.68 terrain catalogue and placement
 

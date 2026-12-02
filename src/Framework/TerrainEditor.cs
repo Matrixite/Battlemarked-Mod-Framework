@@ -159,19 +159,67 @@ internal static class TerrainEditor
         return position;
     }
 
+    // Fractional samples remain within the selected tile, avoiding the
+    // requirement for an adjacent existing tile when measuring client scale.
+    internal static float SubTileSpacing(object handler,int x,int y)
+    {
+        try
+        {
+            var presenter=DebugWorkspace.ReadMember(handler,"boardPresenter");
+            var method=presenter?.GetType().GetMethod("SubTileBoardPositionToWorld",new[] { typeof(Vector2) });
+            if (method==null || method.ReturnType!=typeof(Vector3)) return 0f;
+            var center=(Vector3)method.Invoke(presenter,new object[] { new Vector2(x,y) });
+            var right=(Vector3)method.Invoke(presenter,new object[] { new Vector2(x+0.25f,y) });
+            var up=(Vector3)method.Invoke(presenter,new object[] { new Vector2(x,y+0.25f) });
+            if (!Finite(center) || !Finite(right) || !Finite(up)) return 0f;
+            float dx=HorizontalSpacing(center,right)*4f, dy=HorizontalSpacing(center,up)*4f;
+            if (ValidSpacing(dx) && ValidSpacing(dy))
+                return Math.Min(dx,dy);
+            if (ValidSpacing(dx)) return dx;
+            return ValidSpacing(dy)?dy:0f;
+        }
+        catch (Exception ex)
+        { Plugin.Instance?.Log.LogDebug("BMF terrain fractional board scale: "+ex.GetBaseException().Message); return 0f; }
+    }
+
+    internal static bool ValidSpacing(float spacing) => float.IsFinite(spacing) && spacing>0.00001f;
+    internal static float HorizontalSpacing(Vector3 first,Vector3 second)
+    {
+        var delta=second-first;
+        return new Vector3(delta.x,0f,delta.z).magnitude;
+    }
+
+    internal static float FitScale(Vector3 bounds,float tileSpacing,int size)
+    {
+        if (size!=1 && size!=2 && size!=4 && size!=8)
+            throw new InvalidOperationException("Terrain size must be 1, 2, 4 or 8 tiles.");
+        if (!ValidSpacing(tileSpacing)) throw new InvalidOperationException("Could not measure board tile scale; choose another tile.");
+        float largest=Largest(bounds);
+        if (!Finite(bounds) || !float.IsFinite(largest) || largest<=0.00001f)
+            throw new InvalidOperationException("Terrain model bounds are invalid; refresh catalogue.");
+        float scale=tileSpacing*size/largest;
+        if (!float.IsFinite(scale) || scale<=0f)
+            throw new InvalidOperationException("Terrain model scale is invalid.");
+        return scale;
+    }
+
     internal static Placed At(LevelEditor.Context live,int x,int y) =>
         live!=null && session!=null && session.SameSession(live) && placed.TryGetValue((x,y),out var item) && item.Visual!=null ? item : null;
 
-    internal static void Place(LevelEditor.Context live,Entry entry,int x,int y,Vector3 anchor,float spacing,int rotation,Camera camera)
+    internal static void Place(LevelEditor.Context live,Entry entry,int x,int y,Vector3 anchor,float spacing,int rotation,int size,Camera camera)
     {
         if (!HouseRules.TryGetLevelEditorContext(out var current,out _) || !live.SameSession(current) ||
             (session!=null && !session.SameSession(live))) throw new InvalidOperationException("Terrain session changed.");
         if (At(live,x,y)!=null) throw new InvalidOperationException("Remove the placed terrain at this tile first.");
         if (placed.TryGetValue((x,y),out var expired) && expired.Visual==null) placed.Remove((x,y));
         if (placed.Count>=128) throw new InvalidOperationException("Terrain placement limit reached.");
-        if (entry==null || entry.Source==null || entry.Parts.Count==0 || entry.Oversized || !Finite(anchor) ||
-            !float.IsFinite(spacing) || spacing<0.01f || Largest(entry.Max-entry.Min)>spacing*8f)
-            throw new InvalidOperationException("Terrain assembly is unavailable or too large (maximum eight tiles).");
+        if (entry==null || entry.Parts.Count==0 || entry.Oversized)
+            throw new InvalidOperationException("Terrain assembly is unavailable; refresh catalogue.");
+        if (!Finite(anchor)) throw new InvalidOperationException("Terrain anchor is invalid.");
+        var dimensions=entry.Max-entry.Min;
+        Plugin.Instance?.Log.LogInfo("BMF terrain fit: "+entry.Name+"; native bounds "+dimensions+
+            "; board spacing "+spacing.ToString("R")+"; requested "+size+" tiles.");
+        float scale=FitScale(dimensions,spacing,size);
         if (camera==null || !camera.isActiveAndEnabled) throw new InvalidOperationException("Game camera unavailable.");
         var center=(entry.Min+entry.Max)*0.5f; center.y=entry.Min.y;
         var turn=Quaternion.Euler(0f,rotation,0f);
@@ -180,6 +228,9 @@ internal static class TerrainEditor
         {
             root.SetActive(false);
             root.transform.position=anchor;
+            // Scale the assembly once, preserving every original part, offset
+            // and relative proportion. No individual mesh is cropped.
+            root.transform.localScale=Vector3.one*scale;
             int index=0;
             foreach (var part in entry.Parts)
             {
@@ -218,7 +269,7 @@ internal static class TerrainEditor
             root.SetActive(true);
             placed.Add((x,y),new Placed { Visual=root,Name=entry.Name,X=x,Y=y });
             session=live;
-            Plugin.Instance?.Log.LogInfo("BMF terrain placed: "+entry.Name+" at "+x+","+y+" rotation "+rotation);
+            Plugin.Instance?.Log.LogInfo("BMF terrain placed: "+entry.Name+" at "+x+","+y+" rotation "+rotation+" size "+size+" tiles; scale "+scale.ToString("R"));
         }
         catch { UObject.Destroy(root); throw; }
     }
