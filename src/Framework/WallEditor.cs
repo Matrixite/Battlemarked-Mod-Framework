@@ -122,6 +122,26 @@ internal static class WallEditor
     }
     private static void Write(LevelEditor.Context c,int x,int y,int mask,bool on) =>
         (on ? set : unset).Invoke(null,new object[] { c.TileSet,x,y,Enum.ToObject(flagType,mask) });
+    // Only the editor-owned BlocksWalking bit may be changed. Other native
+    // tile flags, including authored walls, must survive unchanged.
+    internal static void ValidateTerrainCell(LevelEditor.Context c,int x,int y,bool owned)
+    {
+        if (!Ready) throw new InvalidOperationException("Native terrain movement bindings unavailable.");
+        if (!owned) { CheckTile(c,x,y); return; }
+        int flags=Flags(c,x,y);
+        if ((flags&Flag("BlocksWalking"))==0 || (flags&(Flag("Door")|Flag("Stair")))!=0)
+            throw new InvalidOperationException("Editor-owned terrain block changed; cannot clear safely.");
+    }
+    internal static void WriteTerrainCell(LevelEditor.Context c,int x,int y,bool on)
+    {
+        int before=Flags(c,x,y), mask=Flag("BlocksWalking");
+        Write(c,x,y,mask,on);
+        int after=Flags(c,x,y);
+        if (after!=(on ? before|mask : before&~mask) ||
+            (on && Call(Tile(c,x,y),"get_IsWalkable") is not false))
+            throw new InvalidOperationException("Native terrain movement flag verification failed.");
+    }
+
     private static void SetPair(LevelEditor.Context c,Edge e,bool on)
     {
         var (a,b)=Masks(e);

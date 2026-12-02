@@ -7,7 +7,7 @@ using UObject = UnityEngine.Object;
 
 namespace Battlemarked.ModFramework;
 
-// Session-only decorative terrain. Rebuild complete static visual assemblies
+// Session-only terrain visuals with optional editor-owned movement flags. Rebuild complete static visual assemblies
 // using references to the installed game's loaded meshes/materials; never clone
 // game scripts, colliders, interactions, native pieces or an entire level.
 internal static class TerrainEditor
@@ -34,7 +34,18 @@ internal static class TerrainEditor
     {
         internal GameObject Visual;
         internal string Name;
-        internal int X,Y;
+        internal int X,Y,Rotation,Size;
+        internal Vector3 Dimensions;
+        internal (int X,int Y)[] SolidCells=Array.Empty<(int,int)>();
+        internal bool Solid => SolidCells.Length!=0;
+    }
+    internal sealed class SolidEdit
+    {
+        internal readonly Placed Target;
+        internal readonly (int X,int Y)[] Cells;
+        internal readonly bool MakeSolid,Remove;
+        internal SolidEdit(Placed target,(int X,int Y)[] cells,bool makeSolid,bool remove=false)
+        { Target=target; Cells=cells; MakeSolid=makeSolid; Remove=remove; }
     }
     private static LevelEditor.Context session;
     private static readonly Dictionary<(int,int),Placed> placed=new();
@@ -206,6 +217,9 @@ internal static class TerrainEditor
     internal static Placed At(LevelEditor.Context live,int x,int y) =>
         live!=null && session!=null && session.SameSession(live) && placed.TryGetValue((x,y),out var item) && item.Visual!=null ? item : null;
 
+    internal static bool HasOwnedBlock(LevelEditor.Context live,int x,int y) =>
+        session!=null && session.SameSession(live) && placed.Values.Any(item=>item.SolidCells.Contains((x,y)));
+
     internal static void Place(LevelEditor.Context live,Entry entry,int x,int y,Vector3 anchor,float spacing,int rotation,int size,Camera camera)
     {
         if (!HouseRules.TryGetLevelEditorContext(out var current,out _) || !live.SameSession(current) ||
@@ -267,19 +281,86 @@ internal static class TerrainEditor
             if (!HouseRules.TryGetLevelEditorContext(out current,out _) || !live.SameSession(current))
                 throw new InvalidOperationException("Terrain session changed before activation.");
             root.SetActive(true);
-            placed.Add((x,y),new Placed { Visual=root,Name=entry.Name,X=x,Y=y });
+            placed.Add((x,y),new Placed { Visual=root,Name=entry.Name,X=x,Y=y,Rotation=rotation,Size=size,Dimensions=dimensions*scale });
             session=live;
             Plugin.Instance?.Log.LogInfo("BMF terrain placed: "+entry.Name+" at "+x+","+y+" rotation "+rotation+" size "+size+" tiles; scale "+scale.ToString("R"));
         }
         catch { UObject.Destroy(root); throw; }
     }
 
-    internal static void Remove(LevelEditor.Context live,Placed expected)
+    private static void ValidateTarget(LevelEditor.Context live,Placed expected)
     {
         if (expected==null || !HouseRules.TryGetLevelEditorContext(out var current,out _) || !live.SameSession(current) ||
             !ReferenceEquals(At(live,expected.X,expected.Y),expected)) throw new InvalidOperationException("Selected editor terrain changed.");
+    }
+    internal static void Move(LevelEditor.Context live,Placed expected,int x,int y,Vector3 anchor)
+    {
+        ValidateTarget(live,expected);
+        if (expected.Solid) throw new InvalidOperationException("Make terrain decorative before moving.");
+        if (placed.ContainsKey((x,y)) || !Finite(anchor)) throw new InvalidOperationException("Terrain destination unavailable.");
+        var old=(expected.X,expected.Y);
+        placed.Add((x,y),expected);
+        try { expected.Visual.transform.position=anchor; }
+        catch { placed.Remove((x,y)); throw; }
+        placed.Remove(old); expected.X=x; expected.Y=y;
+    }
+    internal static void Rotate(LevelEditor.Context live,Placed expected)
+    {
+        ValidateTarget(live,expected);
+        if (expected.Solid) throw new InvalidOperationException("Make terrain decorative before rotating.");
+        expected.Visual.transform.rotation=Quaternion.Euler(0f,90f,0f)*expected.Visual.transform.rotation;
+        expected.Rotation=(expected.Rotation+90)%360;
+    }
+    internal static void Remove(LevelEditor.Context live,Placed expected)
+    {
+        ValidateTarget(live,expected);
+        if (expected.Solid) throw new InvalidOperationException("Clear native terrain movement blocks before removal.");
         UObject.Destroy(expected.Visual);
         placed.Remove((expected.X,expected.Y));
+    }
+    internal static void ValidateSolid(LevelEditor.Context live,SolidEdit edit)
+    {
+        ValidateTarget(live,edit.Target);
+        if (edit.MakeSolid==edit.Target.Solid || (edit.Remove && edit.MakeSolid) ||
+            edit.Cells.Length==0 || edit.Cells.Length>289 || edit.Cells.Distinct().Count()!=edit.Cells.Length ||
+            !edit.Cells.Contains((edit.Target.X,edit.Target.Y)) ||
+            (!edit.MakeSolid && !edit.Cells.SequenceEqual(edit.Target.SolidCells)))
+            throw new InvalidOperationException("Terrain movement edit changed.");
+        foreach(var cell in edit.Cells)
+            WallEditor.ValidateTerrainCell(live,cell.X,cell.Y,!edit.MakeSolid);
+    }
+    internal static string ApplySolid(LevelEditor.Context live,LevelEditor.Context simulation,SolidEdit edit)
+    {
+        ValidateSolid(live,edit);
+        foreach(var cell in edit.Cells)
+            WallEditor.ValidateTerrainCell(simulation,cell.X,cell.Y,!edit.MakeSolid);
+        var writes=new List<(LevelEditor.Context Board,int X,int Y)>();
+        try
+        {
+            foreach(var board in live.TileSet.Pointer==simulation.TileSet.Pointer ? new[]{simulation} : new[]{simulation,live})
+                foreach(var cell in edit.Cells)
+                {
+                    writes.Add((board,cell.X,cell.Y));
+                    WallEditor.WriteTerrainCell(board,cell.X,cell.Y,edit.MakeSolid);
+                }
+            if (edit.Remove)
+            {
+                UObject.Destroy(edit.Target.Visual);
+                placed.Remove((edit.Target.X,edit.Target.Y));
+            }
+            edit.Target.SolidCells=edit.MakeSolid ? edit.Cells : Array.Empty<(int,int)>();
+            return edit.Remove ? "Terrain removed and movement restored." : edit.MakeSolid ?
+                "Terrain solid: "+edit.Cells.Length+" blocked tiles. Check movement." : "Terrain decorative; movement restored.";
+        }
+        catch
+        {
+            Exception rollback=null;
+            foreach(var write in Enumerable.Reverse(writes))
+                try { WallEditor.WriteTerrainCell(write.Board,write.X,write.Y,!edit.MakeSolid); }
+                catch(Exception ex) { rollback=ex; }
+            if (rollback!=null) throw new InvalidOperationException("Terrain rollback failed; exit disposable save.",rollback);
+            throw;
+        }
     }
 
     internal static void Tick()

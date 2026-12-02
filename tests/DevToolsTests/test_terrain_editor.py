@@ -28,3 +28,18 @@ class TerrainEditorTests(unittest.TestCase):
         level=(SRC/'LevelEditor.cs').read_text()
         for token in ('terrainSize', 'TerrainSize', 'MeasureTerrainSpacing', 'Size: '):
             self.assertIn(token,level)
+
+    def test_placed_terrain_edit_and_owned_native_blocking(self):
+        terrain=(SRC/'TerrainEditor.cs').read_text()
+        level=(SRC/'LevelEditor.cs').read_text()
+        native=(SRC/'ObjectRelocator.cs').read_text()
+        wall=(SRC/'WallEditor.cs').read_text()
+        for token in ('SolidCells', 'Move(', 'Rotate(', 'ApplySolid', 'ValidateSolid', 'rollback'):
+            self.assertIn(token,terrain)
+        for token in ('Edit terrain', 'TerrainEditor.Move', 'TerrainEditor.Rotate', 'QueueTerrainSolid', 'TerrainFootprint'):
+            self.assertIn(token,level)
+        for token in ('QueueTerrainSolid','TerrainEditor.ApplySolid','command.Terrain'):
+            self.assertIn(token,native)
+        for token in ('ValidateTerrainCell','WriteTerrainCell','Flag("BlocksWalking")'):
+            self.assertIn(token,wall)
+        self.assertEqual(native.count('send.Invoke('),1)

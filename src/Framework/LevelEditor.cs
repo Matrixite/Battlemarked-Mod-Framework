@@ -26,6 +26,10 @@ internal sealed class LevelEditor
     private int terrainRotation, terrainSize = 2;
     private string terrainCatalogStatus = "Select Terrain to inspect loaded scenery.";
     private TerrainEditor.Placed terrainTarget;
+    private TileCell terrainDestination;
+    private (Context Snapshot,TerrainEditor.Placed Target,TileCell Destination,int Action)? pendingTerrainEdit;
+    private (int X,int Y)? terrainGridPick;
+    private bool terrainRefreshAfterEdit;
     private (Context Snapshot, TerrainEditor.Placed Target)? pendingTerrainRemoval;
     private string PlacementKind => showTerrain ? "Terrain" : showPois ? "Interactable" : showTraps ? "Trap" : showProps ? "Prop" : "Enemy";
     private string PlacementCategory => showTerrain ? "Terrain" : showPois ? "Interactables" : showTraps ? "Traps" : showProps ? "Props" : "Enemies";
@@ -145,7 +149,7 @@ internal sealed class LevelEditor
         pendingRemoval = null; removalTarget = null; mapMode = 0; mapPickRequested = false;
         ClearObjectSelection(); ClearWallSelection(); ObjectRelocator.Cancel();
         enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); terrain.Clear(); matches.Clear(); forms.Clear();
-        terrainTarget = null; pendingTerrainRemoval = null; terrainRefresh = false; terrainRotation = 0; terrainSize = 2;
+        terrainTarget = null; terrainDestination=null; pendingTerrainEdit=null; terrainGridPick=null; pendingTerrainRemoval = null; terrainRefresh = false; terrainRefreshAfterEdit=false; terrainRotation = 0; terrainSize = 2;
         pendingForm = null; heroTarget = null; HeroForms.Cancel();
         confirming = refresh = pan = false;
         panX = panY = enemyPage = 0;
@@ -194,6 +198,21 @@ internal sealed class LevelEditor
             var edit = pendingObject;
             var wall = pendingWall; pendingWall = null;
             var terrainRemoval = pendingTerrainRemoval; pendingTerrainRemoval = null;
+            var terrainEdit=pendingTerrainEdit; pendingTerrainEdit=null;
+            if (terrainRefreshAfterEdit && !ObjectRelocator.Waiting)
+            {
+                terrainRefreshAfterEdit=false;
+                status=ObjectRelocator.Status;
+                if (terrainTarget!=null && TerrainEditor.At(snapshot,terrainTarget.X,terrainTarget.Y)!=terrainTarget)
+                    terrainTarget=null;
+                if (snapshot!=null && HouseRules.TryGetLevelEditorContext(out var after,out _) && snapshot.SameSession(after)) RefreshWallGrid(0,0);
+            }
+            if (terrainEdit.HasValue)
+            {
+                try { EditTerrain(terrainEdit.Value); }
+                catch(Exception ex) { status="Terrain edit rejected: "+ex.GetBaseException().Message; }
+                return;
+            }
             pendingObject = null;
             pendingForm = null;
             pending = null; // Never retry a submitted or rejected command.
@@ -203,14 +222,17 @@ internal sealed class LevelEditor
                 try
                 {
                     var request = terrainRemoval.Value;
-                    if (!showTerrain || !HouseRules.TryGetLevelEditorContext(out var terrainLive,out _) ||
+                    if (!showTerrain || ObjectRelocator.Waiting || !HouseRules.TryGetLevelEditorContext(out var terrainLive,out _) ||
                         !request.Snapshot.SameSession(terrainLive) ||
                         !HouseRules.TryGetLevelEditorPicker(terrainLive,out var terrainHandler,out _))
                         throw new InvalidOperationException("Terrain removal session changed.");
                     RequireMapIdle(terrainHandler);
-                    TerrainEditor.Remove(terrainLive,request.Target);
-                    terrainTarget = null;
-                    status = "Editor terrain removed.";
+                    if (request.Target.Solid)
+                    {
+                        status=ObjectRelocator.QueueTerrainSolid(terrainLive,new TerrainEditor.SolidEdit(request.Target,request.Target.SolidCells,false,true));
+                        terrainRefreshAfterEdit=true;
+                    }
+                    else { TerrainEditor.Remove(terrainLive,request.Target); terrainTarget=null; status="Editor terrain removed."; }
                 }
                 catch (Exception ex) { status = ex.GetBaseException().Message; }
                 return;
@@ -240,6 +262,23 @@ internal sealed class LevelEditor
             }
             if (mapMode != 0)
             {
+                if (mapMode==7)
+                {
+                    if (pan) { pan=false; RefreshWallGrid(panX,panY); }
+                    if (terrainGridPick.HasValue)
+                    {
+                        var pick=terrainGridPick.Value; terrainGridPick=null;
+                        try
+                        {
+                            if (!HouseRules.TryGetLevelEditorContext(out var live,out _) || !snapshot.SameSession(live) ||
+                                !HouseRules.TryGetLevelEditorPicker(live,out var handler,out _))
+                                throw new InvalidOperationException("Terrain session changed.");
+                            RequireMapIdle(handler);
+                            SelectTerrainTile(live,new BoardReader(live).Read(pick.X,pick.Y));
+                        }
+                        catch(Exception ex) { status=ex.GetBaseException().Message; }
+                    }
+                }
                 if (mapMode == 6)
                 {
                     if (wallRefreshAfterEdit && !ObjectRelocator.Waiting)
@@ -1763,18 +1802,20 @@ internal sealed class LevelEditor
     {
         if (snapshot == null || ((mode == 1 || mode == 3) && selectedEnemy == null)) return;
         if (mode == 3 && (!showForms || !plugin.HeroFormsEnabled)) return;
+        var initialTerrain=mode==7 && selectedTile!=null ? TerrainEditor.At(snapshot,selectedTile.X,selectedTile.Y) : null;
         mapMode = mode;
-        terrainTarget = null; pendingTerrainRemoval = null;
+        terrainTarget = null; terrainDestination=null; pendingTerrainEdit=null; terrainGridPick=null; pendingTerrainRemoval = null;
         selectedTile = null; removalTarget = null; confirming = false;
         pending = null; pendingRemoval = null; pendingForm = null; heroTarget = null; mapPickRequested = false; refresh = pan = false;
         ClearObjectSelection(); ClearWallSelection(); ObjectRelocator.Cancel();
-        status = mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : mode == 6 ? "Select a tile or press Find valid wall." : showTerrain ? "Middle-click an editor terrain anchor tile." : "Middle-click an enemy, prop, trap, chest or healing fountain.";
+        if (mode==7) terrainTarget=initialTerrain;
+        status = mode==7 ? "Select a T anchor, then a free destination." : mode == 1 ? "Middle-click a free tile on the 3D board." : mode == 3 ? "Middle-click a hero or transformed form in your party." : mode == 5 ? "Middle-click a destructible prop to select it." : mode == 6 ? "Select a tile or press Find valid wall." : showTerrain ? "Middle-click an editor terrain anchor tile." : "Middle-click an enemy, prop, trap, chest or healing fountain.";
     }
 
     private void EndMapTool()
     {
         mapMode = 0; mapPickRequested = false;
-        terrainTarget = null; pendingTerrainRemoval = null;
+        terrainTarget = null; terrainDestination=null; pendingTerrainEdit=null; terrainGridPick=null; pendingTerrainRemoval = null;
         ClearObjectSelection(); ClearWallSelection(); ObjectRelocator.Cancel();
         pending = null; pendingRemoval = null; removalTarget = null; pendingForm = null; heroTarget = null; HeroForms.Cancel();
         selectedTile = null; confirming = false;
@@ -1787,7 +1828,7 @@ internal sealed class LevelEditor
     private void PickMapTile()
     {
         selectedTile = null;
-        terrainTarget = null; removalTarget = null; heroTarget = null;
+        if (mapMode!=7) terrainTarget = null; else terrainDestination=null; removalTarget = null; heroTarget = null;
         try
         {
             bool heroForm = mapMode == 3;
@@ -1830,6 +1871,7 @@ internal sealed class LevelEditor
                 if (tile.X < startX || tile.Y < startY || (long)tile.X >= (long)startX + WindowSize || (long)tile.Y >= (long)startY + WindowSize)
                     RefreshWallGrid((long)tile.X - startX - WindowSize / 2, (long)tile.Y - startY - WindowSize / 2);
             }
+            else if (mapMode==7) SelectTerrainTile(live,tile);
             else if (mapMode == 1)
             {
                 if (!tile.Available || ((showTraps || showTerrain) ? TryGetTileEffectsAt(live, reader.Point(tile.X, tile.Y)) :
@@ -1901,7 +1943,7 @@ internal sealed class LevelEditor
         }
         catch (Exception ex)
         {
-            selectedTile = null; terrainTarget = null; removalTarget = null; heroTarget = null;
+            selectedTile = null; if (mapMode!=7) terrainTarget = null; else terrainDestination=null; removalTarget = null; heroTarget = null;
             ClearObjectSelection();
             if (mapMode == 6) { wallTarget = null; wallChoices.Clear(); }
             status = ex.GetBaseException().Message;
@@ -2101,6 +2143,134 @@ internal sealed class LevelEditor
 
     // A compact overlay leaves the game map visible. Middle-click is reserved
     // for picking so ordinary left-click piece/card interactions are not used.
+    private void SelectTerrainTile(Context live,TileCell tile)
+    {
+        if (!tile.Exists) throw new InvalidOperationException("Select a live board tile.");
+        var target=TerrainEditor.At(live,tile.X,tile.Y);
+        if (target!=null)
+        {
+            terrainTarget=target; terrainDestination=null;
+            status="Selected terrain anchor. Choose an action or destination.";
+            return;
+        }
+        if (terrainTarget==null) throw new InvalidOperationException("Select a T terrain anchor first.");
+        if (terrainTarget.Solid) throw new InvalidOperationException("Make terrain decorative before moving.");
+        if (!tile.Available || TryGetTileEffectsAt(live,new BoardReader(live).Point(tile.X,tile.Y)))
+            throw new InvalidOperationException("Destination must be a free tile without effects.");
+        terrainDestination=tile;
+        status="Destination selected. Confirm Move.";
+    }
+
+    private static (int X,int Y)[] TerrainFootprint(Context live,BoardReader board,object handler,TerrainEditor.Placed target)
+    {
+        var anchor=TerrainEditor.BoardPositionToWorld(handler,board.Point(target.X,target.Y));
+        var d=target.Dimensions;
+        float height=board.Read(target.X,target.Y).Height;
+        float halfX=(target.Rotation%180==0 ? d.x : d.z)*0.5f;
+        float halfZ=(target.Rotation%180==0 ? d.z : d.x)*0.5f;
+        var cells=new List<(int X,int Y)>();
+        int radius=target.Size;
+        for (long y=(long)target.Y-radius;y<=(long)target.Y+radius;y++)
+            for (long x=(long)target.X-radius;x<=(long)target.X+radius;x++)
+            {
+                if (x<int.MinValue || x>int.MaxValue || y<int.MinValue || y>int.MaxValue) continue;
+                var cell=board.Read((int)x,(int)y);
+                if (!cell.Exists) continue;
+                var world=TerrainEditor.BoardPositionToWorld(handler,board.Point(cell.X,cell.Y));
+                bool isAnchor=cell.X==target.X && cell.Y==target.Y;
+                if (!isAnchor && (Math.Abs(world.x-anchor.x)>halfX+0.001f || Math.Abs(world.z-anchor.z)>halfZ+0.001f ||
+                    !WallEditor.SameHeight(cell.Height,height))) continue;
+                if (cell.Occupied || TerrainEditor.HasOwnedBlock(live,cell.X,cell.Y) ||
+                    (TerrainEditor.At(live,cell.X,cell.Y) is TerrainEditor.Placed other && other!=target))
+                    throw new InvalidOperationException("Terrain footprint overlaps another piece or terrain anchor.");
+                if (!cell.Walkable && !isAnchor) continue; // Existing blocks remain untouched.
+                WallEditor.ValidateTerrainCell(live,cell.X,cell.Y,false);
+                cells.Add((cell.X,cell.Y));
+            }
+        if (!cells.Contains((target.X,target.Y))) throw new InvalidOperationException("Terrain anchor is unavailable.");
+        return cells.ToArray();
+    }
+
+    private void EditTerrain((Context Snapshot,TerrainEditor.Placed Target,TileCell Destination,int Action) request)
+    {
+        if (!showTerrain || mapMode!=7 || ObjectRelocator.Waiting ||
+            !HouseRules.TryGetLevelEditorContext(out var live,out _) || !request.Snapshot.SameSession(live) ||
+            !HouseRules.TryGetLevelEditorPicker(live,out var handler,out _))
+            throw new InvalidOperationException("Terrain session changed or game busy.");
+        RequireMapIdle(handler);
+        if (TerrainEditor.At(live,request.Target.X,request.Target.Y)!=request.Target)
+            throw new InvalidOperationException("Terrain selection changed.");
+        var board=new BoardReader(live);
+        if (request.Action==0)
+        {
+            var dest=board.Read(request.Destination.X,request.Destination.Y);
+            if (!dest.Available || TryGetTileEffectsAt(live,board.Point(dest.X,dest.Y)))
+                throw new InvalidOperationException("Terrain destination is no longer free.");
+            TerrainEditor.Move(live,request.Target,dest.X,dest.Y,TerrainEditor.BoardPositionToWorld(handler,board.Point(dest.X,dest.Y)));
+            terrainDestination=null; status="Terrain moved.";
+        }
+        else if (request.Action==1) { TerrainEditor.Rotate(live,request.Target); status="Terrain rotated 90 degrees."; }
+        else
+        {
+            bool solid=!request.Target.Solid;
+            var footprint=solid ? TerrainFootprint(live,board,handler,request.Target) : request.Target.SolidCells;
+            status=ObjectRelocator.QueueTerrainSolid(live,new TerrainEditor.SolidEdit(request.Target,footprint,solid));
+            terrainDestination=null; terrainRefreshAfterEdit=true;
+        }
+    }
+
+    private bool DrawTerrainTool()
+    {
+        float width=Math.Min(430f,Screen.width-24f), x=12f,y=10f;
+        const float step=30f;
+        float gridWidth=WindowSize*step;
+        float gridX=x+(width-gridWidth)*0.5f;
+        var panel=new Rect(x,y,width,gridWidth+208f);
+        GUI.Box(panel,"BMF | Edit terrain");
+        bool ready=!mapPickRequested && !terrainGridPick.HasValue && !pendingTerrainEdit.HasValue &&
+            !pendingTerrainRemoval.HasValue && !ObjectRelocator.Waiting && !pan;
+        GUI.Label(new Rect(x+10,y+24,width-20,22),terrainTarget==null ? "Select T or S on the grid, or middle-click its anchor." :
+            terrainTarget.Name+" | "+(terrainTarget.Solid ? "Solid ("+terrainTarget.SolidCells.Length+" tiles)" : "Decorative"));
+        GUI.Label(new Rect(x+10,y+46,width-20,22),terrainDestination==null ? "Choose destination or rotate / change movement." :
+            "Destination: "+terrainDestination.X+","+terrainDestination.Y);
+        if (GUI.Button(new Rect(x+10,y+70,45,25),"Back")) { EndMapTool(); return true; }
+        if (ready)
+        {
+            if (GUI.Button(new Rect(x+60,y+70,38,25),"<")) { pan=true; panX=-WindowSize; panY=0; }
+            if (GUI.Button(new Rect(x+100,y+70,38,25),">")) { pan=true; panX=WindowSize; panY=0; }
+            if (GUI.Button(new Rect(x+140,y+70,38,25),"Up")) { pan=true; panX=0; panY=WindowSize; }
+            if (GUI.Button(new Rect(x+180,y+70,48,25),"Down")) { pan=true; panX=0; panY=-WindowSize; }
+        }
+        for (int row=0;row<WindowSize;row++) for(int col=0;col<WindowSize;col++)
+        {
+            var cell=cells[col,row];
+            if (cell?.Exists!=true) continue;
+            var item=TerrainEditor.At(snapshot,cell.X,cell.Y);
+            string symbol=item!=null ? item.Solid ? "S" : "T" : cell.Symbol;
+            if (item!=null && item==terrainTarget) symbol="*"+symbol;
+            if (terrainDestination!=null && cell.X==terrainDestination.X && cell.Y==terrainDestination.Y) symbol="D";
+            if (GUI.Button(new Rect(gridX+col*step,y+100+(WindowSize-1-row)*step,step-2,step-2),symbol) && ready)
+                terrainGridPick=(cell.X,cell.Y);
+        }
+        float bottom=y+100+gridWidth;
+        float third=(width-26)/3;
+        if (ready && terrainTarget!=null)
+        {
+            if (!terrainTarget.Solid && terrainDestination!=null && GUI.Button(new Rect(x+8,bottom,third,27),"Move"))
+                pendingTerrainEdit=(snapshot,terrainTarget,terrainDestination,0);
+            if (!terrainTarget.Solid && GUI.Button(new Rect(x+10+third,bottom,third,27),"Rotate 90"))
+                pendingTerrainEdit=(snapshot,terrainTarget,null,1);
+            if (ObjectRelocator.WallReady && GUI.Button(new Rect(x+12+third*2,bottom,third,27),terrainTarget.Solid?"Decorative":"Make solid"))
+                pendingTerrainEdit=(snapshot,terrainTarget,null,2);
+        }
+        GUI.Label(new Rect(x+10,bottom+29,width-20,22),"T decorative | S solid | D destination");
+        GUI.Label(new Rect(x+10,bottom+51,width-20,44),status);
+        var e=Event.current;
+        if (ready && e!=null && e.type==EventType.MouseDown && e.button==2 && !panel.Contains(e.mousePosition))
+        { mapClickX=e.mousePosition.x; mapClickY=e.mousePosition.y; mapPickRequested=true; e.Use(); }
+        return true;
+    }
+
     internal bool DrawMapTool()
     {
         if (mapMode == 0) return false;
@@ -2108,6 +2278,7 @@ internal sealed class LevelEditor
         try
         {
             if (mapMode == 6) return DrawWallGrid();
+            if (mapMode==7) return DrawTerrainTool();
             float width = Math.Min(610f, Screen.width - 24f);
             float x = (Screen.width - width) * 0.5f, y = 10f;
             var panel = new Rect(x, y, width, (mapMode == 5 || (mapMode == 1 && showTerrain)) ? 180f : 152f);
@@ -2301,9 +2472,9 @@ internal sealed class LevelEditor
                 if (snapshot != null && !refresh && !pan) { BeginMapTool(2); return; }
                 status = "Refresh the current solo board first.";
             }
-            if (Button(115, 15 + 3 * actionWidth, actionWidth - 3, "Edit objects"))
+            if (Button(115, 15 + 3 * actionWidth, actionWidth - 3, showTerrain ? "Edit terrain" : "Edit objects"))
             {
-                if (snapshot != null && !refresh && !pan) { BeginMapTool(5); return; }
+                if (snapshot != null && !refresh && !pan) { if (showTerrain) BeginMapTool(7); else BeginMapTool(5); return; }
                 status = "Refresh the current solo board first.";
             }
             if (Button(115, 15 + 4 * actionWidth, actionWidth - 3, "Edit walls"))
@@ -2368,7 +2539,7 @@ internal sealed class LevelEditor
                 "(" + selectedTile.X + "," + selectedTile.Y + ") " + selectedTile.Detail);
             if (showTerrain)
             {
-                GUI.Label(new Rect(x + 15,y + footer + 20,inner-228,22),"Terrain (visual): "+(selectedEnemy?.Name ?? "choose a loaded model"));
+                GUI.Label(new Rect(x + 15,y + footer + 20,inner-228,22),"Terrain: "+(selectedEnemy?.Name ?? "choose a loaded model"));
                 if (Button(footer + 20,15+inner-225,112,"Rotate "+terrainRotation+" deg"))
                 { terrainRotation=(terrainRotation+90)%360; confirming=false; }
                 if (Button(footer + 20,15+inner-111,111,"Size: "+terrainSize+" tiles"))
@@ -2377,7 +2548,7 @@ internal sealed class LevelEditor
             else Label(footer + 20, PlacementKind + ": " + (selectedEnemy?.Name ??
                 (showPois ? "select registered chest or fountain" : showTraps ? "select registered native trap/hazard" : showProps ? "select registered 1x1 destructible prop" : "select registered 1x1 enemy from list")));
             var placedTerrain = showTerrain && selectedTile != null ? TerrainEditor.At(snapshot,selectedTile.X,selectedTile.Y) : null;
-            if (placedTerrain != null && !refresh && !pan && !pendingTerrainRemoval.HasValue)
+            if (placedTerrain != null && !refresh && !pan && !pendingTerrainRemoval.HasValue && !ObjectRelocator.Waiting)
             {
                 if (Button(footer + 42,15,inner,confirming ? "Confirm terrain removal" : "Remove placed terrain"))
                 {

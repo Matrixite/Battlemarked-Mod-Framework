@@ -39,6 +39,7 @@ internal static class ObjectRelocator
         internal IntPtr ViewPiece;
         internal bool Delete, PropOnly, Poi, Trap;
         internal WallEditor.Edge Wall;
+        internal TerrainEditor.SolidEdit Terrain;
         internal Il2CppObjectBase TileRegistry;
         internal ulong Host;
         internal int Id, X, Y, DestX, DestY;
@@ -61,7 +62,7 @@ internal static class ObjectRelocator
     internal static bool TrapDeleteReady => CaptureAllowed && Plugin.Instance?.DeveloperModeEnabled == true &&
         removeTileEffect != null && removalContextCtor != null && removalRequestsCtor != null && removalActionsGuardReady;
     internal static bool WallReady => DeleteReady && WallEditor.Ready && emptyEnumerator != null;
-    private static bool Allowed(Command command) => command.Wall != null ? WallReady : command.Trap ? TrapDeleteReady : command.Delete ? DeleteReady : Ready;
+    private static bool Allowed(Command command) => (command.Wall != null || command.Terrain != null) ? WallReady : command.Trap ? TrapDeleteReady : command.Delete ? DeleteReady : Ready;
     private static MethodInfo Exact(Type type, string name, bool isStatic, Type result, params Type[] args)
     {
         var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic |
@@ -388,6 +389,21 @@ internal static class ObjectRelocator
         return Submit(live, command);
     }
 
+    internal static string QueueTerrainSolid(LevelEditor.Context context,TerrainEditor.SolidEdit edit)
+    {
+        if (!WallReady || Waiting) throw new InvalidOperationException("Native terrain movement editing not ready.");
+        if (!HouseRules.TryGetLevelEditorContext(out var live,out var reason) || !context.SameSession(live))
+            throw new InvalidOperationException("Terrain edit rejected: "+reason);
+        TerrainEditor.ValidateSolid(live,edit);
+        return Submit(live,new Command
+        {
+            Context=live,Token="bmf-terrain-edit-"+Guid.NewGuid().ToString("N"),
+            Session=Session(live.State),Host=(ulong)Call(Get(live.State,"hostPlayerId"),"get_Id"),
+            Level=Level(live.Board),Terrain=edit,Delete=true,TypeKey="terrain",
+            X=edit.Target.X,Y=edit.Target.Y,Expires=DateTime.UtcNow.AddSeconds(15)
+        });
+    }
+
     internal static string QueueWall(LevelEditor.Context context, WallEditor.Edge edge)
     {
         if (!WallReady || Waiting) throw new InvalidOperationException("Native wall editing not ready.");
@@ -471,7 +487,7 @@ internal static class ObjectRelocator
         if (!Allowed(command) || !HouseRules.TryGetLevelEditorContext(out var final, out _) || !live.SameSession(final))
             throw new InvalidOperationException("Session changed before move dispatch.");
         pending = command;
-        Status = command.Wall != null ? "Wall edit submitted; waiting for game." : command.Delete ? "Object deletion submitted; waiting for game." : "Object relocation submitted; waiting for game.";
+        Status = command.Terrain != null ? "Terrain edit submitted; waiting for game." : command.Wall != null ? "Wall edit submitted; waiting for game." : command.Delete ? "Object deletion submitted; waiting for game." : "Object relocation submitted; waiting for game.";
         try { send.Invoke(live.Room, new[] { request }); }
         catch { pending = null; throw; }
         ctx.Log.LogInfo(command.Delete ? "BMF object deletion request submitted: " + command.TypeKey + " at " + command.X + "," + command.Y :
@@ -575,6 +591,15 @@ internal static class ObjectRelocator
                 throw new InvalidOperationException("Authoritative board unavailable.");
             var simulation = new LevelEditor.Context(live.Scene, live.Model, command.State, nativeBoard, tiles,
                 live.Room, live.Registry, null);
+            if (command.Terrain != null)
+            {
+                var iterator = Cast(emptyEnumerator.Invoke(emptyListCtor.Invoke(null), null), typeof(IEnumerator)) as IEnumerator;
+                if (iterator == null) throw new InvalidOperationException("Native empty terrain coroutine unavailable.");
+                Status=TerrainEditor.ApplySolid(live,simulation,command.Terrain);
+                __result=iterator;
+                ctx.Log.LogInfo("BMF "+Status);
+                return false;
+            }
             if (command.Wall != null)
             {
                 var iterator = Cast(emptyEnumerator.Invoke(emptyListCtor.Invoke(null), null), typeof(IEnumerator)) as IEnumerator;
@@ -636,7 +661,7 @@ internal static class ObjectRelocator
         catch (Exception ex)
         {
             pending = null;
-            Status = (command.Wall != null ? "Wall edit rejected: " : command.Delete ? "Deletion rejected: " : "Move rejected: ") + ex.GetBaseException().Message;
+            Status = (command.Terrain != null ? "Terrain edit rejected: " : command.Wall != null ? "Wall edit rejected: " : command.Delete ? "Deletion rejected: " : "Move rejected: ") + ex.GetBaseException().Message;
             ctx?.Log.LogWarning("BMF " + Status);
             return true;
         }

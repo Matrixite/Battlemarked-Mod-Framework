@@ -1,4 +1,8 @@
-# v0.6.69-alpha validation
+# v0.6.70-alpha validation
+
+## v0.6.70 terrain edits
+
+The user confirmed v0.6.69 placement. Add a grid-based terrain edit toolbar, reposition and rotate decorative roots, and queue native BlocksWalking changes through the existing exact-token local solo debug request. Check both view and simulation boards, preserve unrelated tile flags, record only added bits, reject overlapping editor blocks, and roll back attempted writes if verification fails. Solid removal clears the recorded bits before destroying the editor root. Footprint uses fitted bounds and same-height tile centres rather than mesh collision. Solid terrain must be made decorative before moving or rotating. One new regression contract initially failed, then passed; 140 development and 14 release checks pass. Windows compilation and native movement behavior still require user testing.
 
 ## v0.6.69 terrain fit
 
