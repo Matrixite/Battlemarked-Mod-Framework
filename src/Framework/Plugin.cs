@@ -56,6 +56,8 @@ public sealed class Plugin : BasePlugin
     {
         dataDir = Path.Combine(Paths.ConfigPath, "BattlemarkedModFramework");
         Directory.CreateDirectory(dataDir);
+        try { ExternalLevelEditor.InstallEditor(); }
+        catch (Exception ex) { Log.LogWarning("BMF external editor unavailable: "+ex.GetBaseException().Message); }
         diagnostics = Config.Bind("Diagnostics", "WriteStartupReport", true, "Write a local diagnostic report on first update.");
         host = new ModuleHost<Entry>((id, entry, ex) => Log.LogError($"Module {id}: {ex}"));
         Instance = this;

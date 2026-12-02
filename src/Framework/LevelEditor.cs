@@ -22,7 +22,7 @@ internal sealed class LevelEditor
     private readonly List<Enemy> traps = new();
     private readonly List<Enemy> pois = new();
     private readonly List<Enemy> terrain = new();
-    private bool showProps, showTraps, showPois, showTerrain, terrainRefresh;
+    private bool showProps, showTraps, showPois, showTerrain, terrainRefresh, exportExternalRequested;
     private int terrainRotation, terrainSize = 2;
     private string terrainCatalogStatus = "Select Terrain to inspect loaded scenery.";
     private TerrainEditor.Placed terrainTarget;
@@ -85,8 +85,9 @@ internal sealed class LevelEditor
         internal readonly bool Exists, Walkable, Occupied;
         internal readonly string Detail;
         internal readonly float Height;
-        internal TileCell(int x, int y, bool exists, bool walkable, bool occupied, string detail, float height = float.NaN)
-        { X = x; Y = y; Exists = exists; Walkable = walkable; Occupied = occupied; Detail = detail; Height = height; }
+        internal readonly int Flags;
+        internal TileCell(int x, int y, bool exists, bool walkable, bool occupied, string detail, float height = float.NaN, int flags=0)
+        { X = x; Y = y; Exists = exists; Walkable = walkable; Occupied = occupied; Detail = detail; Height = height; Flags=flags; }
         internal bool Available => Exists && Walkable && !Occupied;
         internal string Symbol => !Exists ? "-" : Occupied ? "P" : Walkable ? "." : "#";
     }
@@ -149,7 +150,7 @@ internal sealed class LevelEditor
         pendingRemoval = null; removalTarget = null; mapMode = 0; mapPickRequested = false;
         ClearObjectSelection(); ClearWallSelection(); ObjectRelocator.Cancel();
         enemies.Clear(); props.Clear(); traps.Clear(); pois.Clear(); terrain.Clear(); matches.Clear(); forms.Clear();
-        terrainTarget = null; terrainDestination=null; pendingTerrainEdit=null; terrainGridPick=null; pendingTerrainRemoval = null; terrainRefresh = false; terrainRefreshAfterEdit=false; terrainRotation = 0; terrainSize = 2;
+        terrainTarget = null; terrainDestination=null; pendingTerrainEdit=null; terrainGridPick=null; pendingTerrainRemoval = null; terrainRefresh = false; terrainRefreshAfterEdit=false; exportExternalRequested=false; terrainRotation = 0; terrainSize = 2;
         pendingForm = null; heroTarget = null; HeroForms.Cancel();
         confirming = refresh = pan = false;
         panX = panY = enemyPage = 0;
@@ -191,6 +192,13 @@ internal sealed class LevelEditor
                 scene = current.handle;
                 if (showForms && StartingFormMenu.IsOpen) startingFormsView = true;
                 refresh = true;
+            }
+            if (exportExternalRequested)
+            {
+                exportExternalRequested=false;
+                try { ExportExternalBoard(); }
+                catch(Exception ex) { status="Export rejected: "+ex.GetBaseException().Message; log.LogWarning("BMF "+status); }
+                return;
             }
             var command = pending;
             var remove = pendingRemoval;
@@ -428,10 +436,65 @@ internal sealed class LevelEditor
             float height = Convert.ToSingle(Call(tile, "get_Height"));
             string detail = "Height " + height + " | " + Get(tile, "flags");
             if (hasPiece) detail += " | Occupied: " + (args[2] == null ? "piece" : Call(Get(args[2], "typeId"), "get_Id"));
-            return new TileCell(x, y, true, canWalk, hasPiece, detail, height);
+            return new TileCell(x, y, true, canWalk, hasPiece, detail, height,Convert.ToInt32(Get(tile,"flags")));
         }
         internal bool CanSpawnPieceOnPosition(object point) => canSpawn != null && canSpawn.ReturnType == typeof(bool) &&
             canSpawn.Invoke(null, new[] { Board, point, (object)null }) is bool yes && yes;
+    }
+
+    private static void AddExternalCatalogue(ExternalLevelEditor.Plan result,List<Enemy> items,string category)
+    {
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var item in items)
+            if(!string.IsNullOrEmpty(item.Key) && item.Key.Length<=1000 && item.Name!=null && item.Name.Length<=500 && seen.Add(item.Key))
+                result.Catalogue.Add(new ExternalLevelEditor.CatalogueItem { Category=category,Key=item.Key,Name=item.Name });
+    }
+
+    private void ExportExternalBoard()
+    {
+        if(showForms || mapMode!=0 || !plugin.VerifiedGame || snapshot==null || ObjectRelocator.Waiting ||
+            !HouseRules.TryGetLevelEditorContext(out var live,out _) || !snapshot.SameSession(live) ||
+            !HouseRules.TryGetLevelEditorPicker(live,out var handler,out _))
+            throw new InvalidOperationException("Refresh a verified idle local solo board first.");
+        RequireMapIdle(handler);
+        var reader=new BoardReader(live);
+        if(reader.SizeX>ExternalLevelEditor.MaxDimension || reader.SizeY>ExternalLevelEditor.MaxDimension ||
+            Math.Abs((long)reader.MinX)>1000000000 || Math.Abs((long)reader.MinY)>1000000000)
+            throw new InvalidOperationException("Board exceeds the external editor's 128 x 128 limit.");
+        var plan=new ExternalLevelEditor.Plan
+        {
+            Map=new ExternalLevelEditor.MapBounds { X=reader.MinX,Y=reader.MinY,Width=reader.SizeX,Height=reader.SizeY }
+        };
+        var index=new Dictionary<(int,int),ExternalLevelEditor.Cell>();
+        for(int dy=0;dy<reader.SizeY;dy++)
+            for(int dx=0;dx<reader.SizeX;dx++)
+            {
+                var tile=reader.Read(reader.MinX+dx,reader.MinY+dy);
+                if(!tile.Exists) continue;
+                if(!float.IsFinite(tile.Height) || Math.Abs(tile.Height)>10000) throw new InvalidOperationException("Invalid board elevation.");
+                var cell=new ExternalLevelEditor.Cell { X=tile.X,Y=tile.Y,Kind=tile.Occupied?"occupied":tile.Walkable?"floor":"blocked",
+                    Height=tile.Height,Detail=tile.Detail.Length>2000?tile.Detail.Substring(0,2000):tile.Detail,WallFlags=tile.Flags };
+                plan.Cells.Add(cell); index.Add((cell.X,cell.Y),cell);
+            }
+        // Only interpret wall bit layout if native WallEditor.Attach verified it.
+        if(WallEditor.Ready)
+            foreach(var cell in plan.Cells)
+            {
+                if(index.TryGetValue((cell.X+1,cell.Y),out var east) && ((cell.WallFlags&4)!=0 || (east.WallFlags&8)!=0))
+                    plan.Walls.Add(new ExternalLevelEditor.Wall { X=cell.X,Y=cell.Y,ToX=east.X,ToY=east.Y });
+                if(index.TryGetValue((cell.X,cell.Y+1),out var north) && ((cell.WallFlags&1)!=0 || (north.WallFlags&2)!=0))
+                    plan.Walls.Add(new ExternalLevelEditor.Wall { X=cell.X,Y=cell.Y,ToX=north.X,ToY=north.Y });
+            }
+        ScanTerrain(live);
+        AddExternalCatalogue(plan,enemies,"enemy"); AddExternalCatalogue(plan,props,"prop");
+        AddExternalCatalogue(plan,traps,"trap"); AddExternalCatalogue(plan,pois,"interactable"); AddExternalCatalogue(plan,terrain,"terrain");
+        if(plan.Catalogue.Count>4096) throw new InvalidOperationException("Catalogue exceeds the external editor limit.");
+        if(!HouseRules.TryGetLevelEditorContext(out var final,out _) || !live.SameSession(final))
+            throw new InvalidOperationException("Board changed during export.");
+        RequireMapIdle(handler);
+        string path=ExternalLevelEditor.Export(plan);
+        status="Board exported to BMF-LevelEditor: "+Path.GetFileName(path);
+        log.LogInfo("BMF external board exported: "+path);
     }
 
     private static int ClampStart(long value, int min, int size) =>
@@ -2457,7 +2520,13 @@ internal sealed class LevelEditor
             float cell = Math.Min(31f, Math.Min((left - 4) / WindowSize, (height - 266) / WindowSize));
             void Label(float top, string value) => GUI.Label(new Rect(x + 15, y + top, inner, 22), value);
             bool Button(float top, float l, float w, string value) => GUI.Button(new Rect(x + l, y + top, w, 24), value);
-            Label(91, "Runtime level editor | Disposable local solo only; back up saves.");
+            GUI.Label(new Rect(x+15,y+91,inner-136,22),"Runtime level editor | Local solo only; back up saves.");
+            if (Button(89,15+inner-130,130,"Export board"))
+            {
+                if (snapshot!=null && !refresh && !pan && pending==null && !pendingTerrainRemoval.HasValue && !ObjectRelocator.Waiting)
+                    exportExternalRequested=true;
+                else status="Refresh an idle board before exporting.";
+            }
             float actionWidth = inner / 6f;
             if (Button(115, 15, actionWidth - 3, "Refresh"))
             { refresh = true; pan = confirming = false; pending = null; }

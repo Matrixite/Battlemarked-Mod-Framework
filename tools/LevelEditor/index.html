@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BMF | External Level Editor</title>
+<style>
+:root{color-scheme:dark;--bg:#10151b;--panel:#1a222b;--edge:#303d49;--text:#e3eaf0;--dim:#a7b5c2;--accent:#6bdbc5;--gold:#edba72}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px system-ui,sans-serif}button,input,select{font:inherit;color:inherit;border:1px solid var(--edge);background:#25323e;border-radius:5px;padding:8px 10px}button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.4;cursor:default}button.active,.primary{background:#214c49;border-color:#6bdbc5;color:#d2fff5}header{height:64px;display:flex;align-items:center;gap:12px;padding:0 22px;background:#172029;border-bottom:1px solid var(--edge)}header strong{font-size:19px}header small{color:var(--dim)}header .spacer{flex:1}main{display:grid;grid-template-columns:230px minmax(320px,1fr) 270px;min-height:calc(100vh - 64px)}aside{padding:16px;background:var(--panel);border-right:1px solid var(--edge);overflow:auto}aside.right{border-right:0;border-left:1px solid var(--edge)}h2{font-size:12px;text-transform:uppercase;letter-spacing:1.5px;color:var(--dim);margin:6px 0 12px}h3{font-size:14px;margin:18px 0 8px}label{display:block;color:var(--dim);font-size:12px;margin:8px 0 4px}input,select{width:100%}.tools{display:grid;grid-template-columns:1fr 1fr;gap:6px}.tools button{padding:9px 4px;text-align:left}.stack{display:grid;gap:7px}.note{font-size:12px;color:var(--dim);line-height:1.45}.pill{background:#293c42;color:var(--accent);padding:5px 8px;border-radius:20px;font-size:11px;white-space:nowrap}.workspace{min-width:0;display:flex;flex-direction:column}.bar{display:flex;align-items:center;gap:9px;padding:12px;background:#18212a;border-bottom:1px solid var(--edge);flex-wrap:wrap}.bar select{width:auto}.viewport{min-height:450px;height:calc(100vh - 178px);overflow:auto;padding:28px;display:flex;align-items:flex-start;background:radial-gradient(#263440 1px,transparent 1px) 0 0/18px 18px}.viewport canvas{image-rendering:auto;flex:none;cursor:crosshair;border:1px solid #445261;background:#141c24;box-shadow:0 10px 32px #0006}.foot{padding:10px 14px;background:#172029;border-top:1px solid var(--edge);color:var(--dim);min-height:43px}.legend{display:flex;gap:13px;flex-wrap:wrap;font-size:11px}.swatch{display:inline-block;width:10px;height:10px;margin-right:4px;border-radius:2px}.objects{max-height:180px;overflow:auto;display:grid;gap:4px}.objects button{text-align:left;white-space:normal;word-break:break-word;font-size:12px}.divider{border-top:1px solid var(--edge);margin:16px 0}.warning{color:var(--gold)}.inspector{font-size:13px;line-height:1.5;overflow-wrap:anywhere}.row{display:flex;gap:7px;align-items:center}.row>*{flex:1}.checkbox{width:auto}#issues{max-height:120px;overflow:auto;white-space:pre-wrap}.key{font-size:11px;color:#97a6b4}.hidden{display:none}@media(max-width:900px){main{grid-template-columns:180px minmax(300px,1fr)}aside.right{grid-column:1/-1;border-top:1px solid var(--edge)}header{height:auto;flex-wrap:wrap;padding:12px}.viewport{height:60vh}}
+</style></head>
+<body>
+<header><strong>BMF / Level Editor</strong><span class="pill">ALPHA · OFFLINE</span><small>Build a battle plan</small><span class="spacer"></span><button id="new">New</button><button id="open">Open JSON</button><button class="primary" id="save">Save plan</button><input type="file" id="file" accept=".json,application/json" hidden></header>
+<main>
+<aside>
+<h2>01 / Map tools</h2><div class="tools" id="tools">
+<button data-tool="select" class="active">↖ Select</button><button data-tool="floor">▧ Floor</button><button data-tool="blocked">■ Blocked</button><button data-tool="void">□ Void</button><button data-tool="height">↕ Height</button><button data-tool="wall">━ Wall</button><button data-tool="place">◆ Object</button><button data-tool="erase">× Erase</button>
+</div><label for="height">Tile elevation</label><input id="height" type="number" min="-100" max="100" step=".25" value="0">
+<div class="divider"></div><h2>02 / Catalogue</h2><label for="category">Category</label><select id="category"><option value="terrain">Terrain</option><option value="enemy">Enemies</option><option value="prop">Props</option><option value="trap">Traps</option><option value="interactable">Interactables</option><option value="marker">Markers</option></select><label for="search">Filter models</label><input id="search" placeholder="Search catalogue"><div class="objects" id="catalogue" aria-label="Object catalogue"></div>
+<p class="note" id="catalogueInfo"></p><label for="rotation">Rotation</label><select id="rotation"><option>0</option><option>90</option><option>180</option><option>270</option></select><label for="size">Terrain size (tiles)</label><select id="size"><option>1</option><option selected>2</option><option>4</option><option>8</option></select><label><input type="checkbox" class="checkbox" id="solid"> Solid terrain (planned)</label><div class="divider"></div><p class="note">Use an exported live board to get the actual available game catalogue. Generic markers are planning placeholders only.</p>
+</aside>
+<section class="workspace">
+<div class="bar"><button id="undo">↶ Undo</button><button id="redo">↷ Redo</button><span id="dimensions" class="key"></span><span style="flex:1"></span><label style="margin:0">Zoom</label><select id="zoom"><option>24</option><option selected>36</option><option>48</option><option>64</option></select><button id="validate">Check plan</button></div>
+<div class="viewport" id="viewport"><canvas id="canvas" role="img" aria-label="Interactive top down map grid"></canvas></div>
+<div class="foot"><div class="legend"><span><i class="swatch" style="background:#4b6765"></i>Floor</span><span><i class="swatch" style="background:#454b55"></i>Blocked</span><span><i class="swatch" style="background:#76564a"></i>Occupied</span><span><i class="swatch" style="background:#edba72"></i>Wall</span><span><i class="swatch" style="background:#76b2ff"></i>Object</span></div><div id="status" role="status">Create a map or open an exported board.</div></div>
+</section>
+<aside class="right">
+<h2>03 / Layout</h2><label for="name">Plan name</label><input id="name" value="Untitled dungeon" maxlength="100">
+<div class="row"><div><label for="width">Width</label><input id="width" type="number" min="1" max="128" value="16"></div><div><label for="heightMap">Height</label><input id="heightMap" type="number" min="1" max="128" value="16"></div></div><button id="create" style="width:100%;margin-top:8px">Create blank grid</button><p class="note">Keeps the loaded catalogue for new layouts.</p>
+<div class="divider"></div><h2>04 / Inspector</h2><div id="inspect" class="inspector">Select a tile or object.</div><div class="stack" style="margin-top:12px"><button id="move" disabled>Move selected object</button><button id="rotate" disabled>Rotate selected object</button><button id="toggleSolid" disabled>Toggle solid terrain</button><button id="remove" disabled>Remove selected object</button></div>
+<div class="divider"></div><h2>05 / Plan check</h2><div id="issues" class="note">No validation run yet.</div><p class="note warning">Planning only. Saving JSON does not install or modify a campaign. Game import is not implemented in this alpha.</p><p id="source" class="note"></p>
+</aside></main>
+<script id="core">
+'use strict';
+const BMF = (() => {
+  const cats=['terrain','enemy','prop','trap','interactable','marker'], kinds=['floor','blocked','occupied'];
+  const clone=x=>JSON.parse(JSON.stringify(x)), key=(x,y)=>x+','+y;
+  const bounded=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
+  const finite=(n,min,max)=>typeof n==='number'&&Number.isFinite(n)&&n>=min&&n<=max;
+  const str=(v,max=300)=>typeof v==='string'&&v.length<=max;
+  function blank(width=16,height=16,name='Untitled dungeon') {
+    if(!bounded(width,1,128)||!bounded(height,1,128)||!str(name,100))throw Error('Map dimensions must be 1–128.');
+    return {format:'bmf-level-plan',schema:1,name,source:'blank',map:{x:0,y:0,width,height},cells:Array.from({length:width*height},(_,i)=>({x:i%width,y:Math.floor(i/width),kind:'floor',height:0,detail:''})),walls:[],objects:[],catalogue:[]};
+  }
+  function inside(p,x,y){const m=p.map;return bounded(x,m.x,m.x+m.width-1)&&bounded(y,m.y,m.y+m.height-1)}
+  function edgeKey(w){const a=key(w.x,w.y),b=key(w.toX,w.toY);return a<b?a+'|'+b:b+'|'+a}
+  function issues(p) {
+    const errors=[], warnings=[];
+    const cells=new Map(),objects=new Set(),walls=new Set(),ids=new Set(),items=new Set();
+    for(const c of p.cells){const k=key(c.x,c.y);if(!inside(p,c.x,c.y)||cells.has(k)||!kinds.includes(c.kind)||!finite(c.height,-10000,10000)||!str(c.detail,2000))errors.push('Invalid or duplicate tile '+k);cells.set(k,c)}
+    for(const i of p.catalogue){const k=i.category+'|'+i.key;if(!cats.includes(i.category)||!str(i.key,1000)||!i.key||!str(i.name,500)||items.has(k))errors.push('Invalid or duplicate catalogue entry');items.add(k)}
+    for(const w of p.walls){const k=edgeKey(w),a=cells.get(key(w.x,w.y)),b=cells.get(key(w.toX,w.toY));if(!a||!b||Math.abs(w.x-w.toX)+Math.abs(w.y-w.toY)!==1||walls.has(k))errors.push('Invalid or duplicate wall '+k);else if(Math.abs(a.height-b.height)>.001)warnings.push('Wall spans different heights '+k);walls.add(k)}
+    for(const o of p.objects){const k=key(o.x,o.y),c=cells.get(k);if(!c||c.kind!=='floor'||objects.has(k)||!str(o.id,100)||!o.id||ids.has(o.id)||!cats.includes(o.category)||!str(o.name,500)||!str(o.key,1000)||!o.key||![0,90,180,270].includes(o.rotation)||![1,2,4,8].includes(o.size)||typeof o.solid!=='boolean'||(o.category!=='terrain'&&o.solid))errors.push('Invalid object at '+k);if(o.category==='marker'||!items.has(o.category+'|'+o.key))warnings.push('Placeholder or unavailable catalogue item: '+o.name);ids.add(o.id);objects.add(k)}
+    return {errors,warnings};
+  }
+  function load(value) {
+    if(!value||value.format!=='bmf-level-plan'||value.schema!==1||!str(value.name,100)||!str(value.source,100)||!value.map)throw Error('Not a supported BMF level plan (schema 1).');
+    const m=value.map;if(!bounded(m.x,-1000000000,1000000000)||!bounded(m.y,-1000000000,1000000000)||!bounded(m.width,1,128)||!bounded(m.height,1,128))throw Error('Invalid map bounds.');
+    for(const [a,max] of [['cells',16384],['walls',32768],['objects',16384],['catalogue',4096]])if(!Array.isArray(value[a])||value[a].length>max||value[a].some(x=>!x||typeof x!=='object'||Array.isArray(x)))throw Error('Invalid '+a+' list.');
+    // Normalize only known fields; do not preserve foreign executable/HTML content.
+    const p={format:'bmf-level-plan',schema:1,name:value.name,source:value.source,map:{x:m.x,y:m.y,width:m.width,height:m.height},
+      cells:value.cells.map(c=>({x:c.x,y:c.y,kind:c.kind,height:c.height,detail:c.detail??''})),walls:value.walls.map(w=>({x:w.x,y:w.y,toX:w.toX,toY:w.toY})),
+      objects:value.objects.map(o=>({id:o.id,category:o.category,key:o.key,name:o.name,x:o.x,y:o.y,rotation:o.rotation,size:o.size,solid:o.solid})),
+      catalogue:value.catalogue.map(i=>({category:i.category,key:i.key,name:i.name}))};
+    const check=issues(p);if(check.errors.length)throw Error(check.errors[0]);return p;
+  }
+  const cell=(p,x,y)=>p.cells.find(c=>c.x===x&&c.y===y), object=(p,x,y)=>p.objects.find(o=>o.x===x&&o.y===y);
+  function paint(p,x,y,kind,height=0) {
+    if(!inside(p,x,y)||!['floor','blocked','void','height'].includes(kind)||!finite(height,-100,100))throw Error('Invalid tile edit.');
+    const old=cell(p,x,y);
+    if(old?.kind==='occupied')throw Error('Occupied snapshot tiles are protected.');
+    if(kind==='height'){if(!old)throw Error('Paint a floor tile first.');old.height=height;return}
+    if((kind==='void'||kind==='blocked')&&object(p,x,y))throw Error('Remove the object before changing the tile.');
+    if(kind==='void'){p.cells=p.cells.filter(c=>c!==old);p.walls=p.walls.filter(w=>!(w.x===x&&w.y===y)&&!(w.toX===x&&w.toY===y));return}
+    if(old)old.kind=kind; else p.cells.push({x,y,kind,height,detail:''});
+  }
+  function wall(p,x,y,toX,toY) {
+    const a=cell(p,x,y),b=cell(p,toX,toY),w={x,y,toX,toY};if(!a||!b||Math.abs(x-toX)+Math.abs(y-toY)!==1)throw Error('Choose adjacent existing tiles.');
+    const i=p.walls.findIndex(v=>edgeKey(v)===edgeKey(w));
+    if(i>=0){p.walls.splice(i,1);return}
+    if(a.kind!=='floor'||b.kind!=='floor'||Math.abs(a.height-b.height)>.001)throw Error('Wall needs two free tiles at the same height.');
+    p.walls.push(w);
+  }
+  function put(p,o) {
+    if(cell(p,o.x,o.y)?.kind!=='floor'||object(p,o.x,o.y))throw Error('Choose an empty floor tile.');
+    if(p.objects.some(v=>v.id===o.id))throw Error('Duplicate object ID.');
+    const next={...o};p.objects.push(next);const result=issues(p);if(result.errors.length){p.objects.pop();throw Error(result.errors[0])}
+  }
+  function move(p,id,x,y) {const o=p.objects.find(o=>o.id===id);if(!o)throw Error('Select an object.');if(o.x===x&&o.y===y)return;if(cell(p,x,y)?.kind!=='floor'||object(p,x,y))throw Error('Choose an empty floor tile.');o.x=x;o.y=y}
+  return {blank,load,clone,key,inside,cell,object,paint,wall,put,move,issues};
+})();
+if(typeof module!=='undefined')module.exports=BMF;
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), canvas=$('canvas'), ctx=canvas.getContext('2d');
+let plan=BMF.blank(), history=[],future=[],tool='select',picked=null,wallStart=null,moveId=null,entry=null,dirty=false,tileSize=36;
+const colours={terrain:'#72d6bd',enemy:'#f18c83',prop:'#76b2ff',trap:'#dd97ee',interactable:'#e9bb73',marker:'#bac6d2'};
+const examples=[{category:'marker',key:'start',name:'Hero start marker'},{category:'marker',key:'goal',name:'Objective marker'},{category:'marker',key:'exit',name:'Exit marker'},{category:'marker',key:'custom',name:'Custom marker'}];
+function tell(msg){$('status').textContent=msg}
+function change(fn){const old=BMF.clone(plan);try{fn(plan);const result=BMF.issues(plan);if(result.errors.length)throw Error(result.errors[0]);if(JSON.stringify(old)!==JSON.stringify(plan)){history.push(old);if(history.length>60)history.shift();future=[];dirty=true}render();return true}catch(e){plan=old;tell(e.message);render();return false}}
+function replace(p){plan=p;history=[];future=[];picked=wallStart=moveId=entry=null;dirty=false;$('name').value=p.name;$('width').value=p.map.width;$('heightMap').value=p.map.height;catalogue();render()}
+function switchTool(t){tool=t;wallStart=moveId=null;document.querySelectorAll('[data-tool]').forEach(b=>b.classList.toggle('active',b.dataset.tool===t));tell({select:'Select a tile or placed object.',floor:'Click a tile to paint floor.',blocked:'Click a floor tile to block it.',void:'Click a tile to remove it.',height:'Click a tile to set its height.',wall:'Click two adjacent tiles to add or remove a wall.',place:'Choose a catalogue item, then click a free tile.',erase:'Click an object or tile to erase it.'}[t]);render()}
+function catalogue(){const cat=$('category').value,query=$('search').value.toLowerCase(),items=[...plan.catalogue,...examples].filter(i=>i.category===cat&&i.name.toLowerCase().includes(query));$('catalogue').replaceChildren();for(const i of items){const b=document.createElement('button');b.textContent=i.name;b.classList.toggle('active',entry?.key===i.key&&entry?.category===i.category);b.onclick=()=>{entry=i;switchTool('place');catalogue()};$('catalogue').append(b)}$('catalogueInfo').textContent=items.length+' available'+(items.length?'':' — open an exported board for native items.')}
+function coords(x,y){return [(x-plan.map.x)*tileSize,(plan.map.y+plan.map.height-1-y)*tileSize]}
+function render(){tileSize=Number($('zoom').value);const {width,height,x,y}=plan.map;canvas.width=width*tileSize;canvas.height=height*tileSize;ctx.fillStyle='#141c24';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=Math.max(10,tileSize/3)+'px system-ui';
+for(const c of plan.cells){const [px,py]=coords(c.x,c.y);ctx.fillStyle={floor:'#4b6765',blocked:'#454b55',occupied:'#76564a'}[c.kind];ctx.fillRect(px+1,py+1,tileSize-2,tileSize-2);if(c.height!==0){ctx.fillStyle='#d2e2dc';ctx.fillText(String(c.height),px+tileSize/2,py+tileSize/2)}if(c.kind==='occupied'){ctx.fillStyle='#ddb6a5';ctx.fillText('P',px+tileSize/2,py+tileSize/2)}}
+ctx.strokeStyle='#edba72';ctx.lineWidth=Math.max(3,tileSize/9);for(const w of plan.walls){const [a,b]=coords(w.x,w.y),[d,e]=coords(w.toX,w.toY);ctx.beginPath();if(a===d){const z=Math.max(b,e);ctx.moveTo(a,z);ctx.lineTo(a+tileSize,z)}else{const z=Math.max(a,d);ctx.moveTo(z,b);ctx.lineTo(z,b+tileSize)}ctx.stroke()}
+for(const o of plan.objects){const [px,py]=coords(o.x,o.y);ctx.save();ctx.translate(px+tileSize/2,py+tileSize/2);ctx.rotate(o.rotation*Math.PI/180);ctx.fillStyle=colours[o.category]||'#fff';ctx.fillRect(-tileSize*.29,-tileSize*.29,tileSize*.58,tileSize*.58);ctx.fillStyle='#15222b';ctx.fillText(o.category[0].toUpperCase(),0,0);if(o.solid){ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.strokeRect(-tileSize*.35,-tileSize*.35,tileSize*.7,tileSize*.7)}ctx.restore()}
+for(const loc of [picked,wallStart])if(loc&&BMF.inside(plan,loc.x,loc.y)){const [px,py]=coords(loc.x,loc.y);ctx.strokeStyle=loc===wallStart?'#edba72':'#f3fff9';ctx.lineWidth=2;ctx.strokeRect(px+2,py+2,tileSize-4,tileSize-4)}
+$('dimensions').textContent=width+' × '+height+' | origin '+x+','+y+' | '+plan.objects.length+' objects';$('undo').disabled=!history.length;$('redo').disabled=!future.length;$('source').textContent='Source: '+plan.source+' / schema 1';inspector()}
+function inspector(){const c=picked&&BMF.cell(plan,picked.x,picked.y),o=picked&&BMF.object(plan,picked.x,picked.y);$('inspect').textContent=picked?('Tile '+picked.x+', '+picked.y+' · '+(c?c.kind+' · height '+c.height:'void')+(c?.detail?' · '+c.detail:'')+(o?' | '+o.name+' · '+o.rotation+'° · '+o.size+' tile(s)'+(o.solid?' · solid':''):'')):'Select a tile or object.';for(const id of ['move','rotate','remove'])$(id).disabled=!o;$('toggleSolid').disabled=!o||o.category!=='terrain'}
+function selectedObject(){return picked&&BMF.object(plan,picked.x,picked.y)}
+canvas.addEventListener('click',event=>{const bounds=canvas.getBoundingClientRect(),m=plan.map,bx=canvas.clientLeft||0,by=canvas.clientTop||0,x=m.x+Math.floor((event.clientX-bounds.left-bx)*canvas.width/(canvas.clientWidth||bounds.width)/tileSize),y=m.y+m.height-1-Math.floor((event.clientY-bounds.top-by)*canvas.height/(canvas.clientHeight||bounds.height)/tileSize);if(!BMF.inside(plan,x,y))return;
+if(moveId){if(change(p=>BMF.move(p,moveId,x,y))){moveId=null;picked={x,y};tell('Object moved.');render()}return}
+picked={x,y};if(tool==='select'){render();return}if(tool==='wall'){if(!wallStart){wallStart={x,y};tell('Choose an adjacent tile.');render()}else{const a=wallStart;wallStart=null;if(change(p=>BMF.wall(p,a.x,a.y,x,y)))tell('Wall toggled.');}return}
+if(tool==='place'){if(!entry){tell('Choose a catalogue item first.');render();return}const cat=entry.category,id='obj-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);if(change(p=>BMF.put(p,{...entry,id,x,y,rotation:Number($('rotation').value),size:cat==='terrain'?Number($('size').value):1,solid:cat==='terrain'&&$('solid').checked})))tell('Placed '+entry.name+'.');return}
+if(tool==='erase'){if(change(p=>{const o=BMF.object(p,x,y);if(o)p.objects=p.objects.filter(v=>v!==o);else BMF.paint(p,x,y,'void')}))tell('Erased item or tile.');return}
+if(change(p=>BMF.paint(p,x,y,tool,Number($('height').value))))tell('Tile updated.')});
+document.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>switchTool(b.dataset.tool));$('category').onchange=()=>{entry=null;catalogue()};$('search').oninput=catalogue;$('zoom').onchange=render;
+$('move').onclick=()=>{const o=selectedObject();if(o){switchTool('select');moveId=o.id;tell('Click an empty floor tile to move the selected object.')}};
+$('rotate').onclick=()=>{const o=selectedObject();if(o)change(()=>o.rotation=(o.rotation+90)%360)};
+$('toggleSolid').onclick=()=>{const o=selectedObject();if(o?.category==='terrain')change(()=>o.solid=!o.solid)};
+$('remove').onclick=()=>{const o=selectedObject();if(o)change(p=>p.objects=p.objects.filter(v=>v!==o))};
+$('undo').onclick=()=>{if(history.length){future.push(plan);plan=history.pop();$('name').value=plan.name;dirty=true;wallStart=moveId=null;catalogue();render();tell('Undone.')}};
+$('redo').onclick=()=>{if(future.length){history.push(plan);plan=future.pop();$('name').value=plan.name;dirty=true;wallStart=moveId=null;catalogue();render();tell('Redone.')}};
+$('name').onchange=()=>change(p=>p.name=$('name').value||'Untitled dungeon');
+function create(){if(dirty&&!confirm('Discard unsaved changes?'))return;try{const next=BMF.blank(Number($('width').value),Number($('heightMap').value),$('name').value||'Untitled dungeon');next.catalogue=BMF.clone(plan.catalogue);replace(next);dirty=true;tell('Created blank grid; retained loaded catalogue.')}catch(e){tell(e.message)}}
+$('create').onclick=create;$('new').onclick=()=>{if(dirty&&!confirm('Discard unsaved changes?'))return;const next=BMF.blank();next.catalogue=BMF.clone(plan.catalogue);replace(next);dirty=true;tell('New map; retained loaded catalogue.');};
+$('open').onclick=()=>$('file').click();$('file').onchange=async()=>{const f=$('file').files[0];$('file').value='';if(!f)return;if(dirty&&!confirm('Discard unsaved changes?'))return;try{if(f.size>16*1024*1024)throw Error('Plan exceeds 16 MB.');replace(BMF.load(JSON.parse(await f.text())));tell('Loaded '+f.name);}catch(e){tell('Open failed: '+e.message)}};
+$('save').onclick=()=>{try{const checked=BMF.load(plan),blob=new Blob([JSON.stringify(checked,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=(plan.name.replace(/[^a-z0-9_-]+/gi,'-').slice(0,80)||'level')+'.bmf-level.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);dirty=false;tell('Plan downloaded. Keep the JSON file for later editing.')}catch(e){tell('Save failed: '+e.message)}};
+$('validate').onclick=()=>{const r=BMF.issues(plan);$('issues').textContent=r.errors.length+' errors · '+r.warnings.length+' warnings\n'+[...r.errors,...r.warnings].slice(0,20).join('\n');tell('Plan check complete; not an in-game compatibility test.')};
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});window.addEventListener('keydown',e=>{if(e.key==='Escape'){switchTool('select');return}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'&&!['INPUT','SELECT'].includes(document.activeElement.tagName)){e.preventDefault();(e.shiftKey?$('redo'):$('undo')).click()}});
+replace(plan);
+</script>
+</body></html>

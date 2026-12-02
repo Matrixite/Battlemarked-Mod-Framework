@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.70-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.71-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,18 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.71 — External Level Editor (planning alpha)
+
+The offline external editor is bundled with the framework and extracted when BMF loads. Open this file after launching the updated game once:
+
+`<Battlemarked game folder>/BepInEx/config/BattlemarkedModFramework/BMF-LevelEditor/LevelEditor-v0.6.71.html`
+
+Double-click it to open in your normal browser. No server, extra installation or internet is needed. The same standalone file is available in `tools/LevelEditor/index.html` in this repository.
+
+In a verified idle disposable local solo campaign, enable Developer mode and House Rules, open F10 > Level Editor, Refresh, then **Export board**. A uniquely named `Board-*.bmf-level.json` will be saved beside the editor. Open JSON in the external editor to load the board grid, occupied/blocked tiles, heights, verified native wall edges, and the current catalogues (enemies, props, traps, interactables, loaded terrain). The snapshot contains occupancy markers rather than a full reconstruction of placed pieces or visuals. Open a board export then create a blank grid to retain its catalogue. A blank map supports generic planning markers without game data.
+
+The editor supports 1–128 tile grids, floor/void/blocked/elevation painting, wall edges, object placement, moving, rotation, solid-terrain intent, undo/redo, zoom, validation and JSON save/reopen. It edits a separate plan, not the running game. Object previews are 2D symbols, not native 3D assets. This alpha does **not** import plans into Battlemarked or create a new playable adventure yet. Do not modify save files with its JSON.
 
 ## v0.6.70 — Terrain editing and movement blocking
 

@@ -1,4 +1,10 @@
-# v0.6.70-alpha validation
+# v0.6.71-alpha validation
+
+## v0.6.71 external planning editor
+
+Add a self-contained offline HTML editor embedded as a resource, extracted to a versioned file without overwriting user files. Export a read-only, bounded board snapshot on the main game thread after verified session/picker idle checks, include current catalogue identifiers and wall edges only when their flag layout has been verified, and write uniquely named JSON via a temporary file. No native gameplay mutation or import occurs. Existing occupied tiles are snapshot markers; models are not distributed. The external editor validates schema, bounds, duplicate cells, walls and placements; blank boards retain the loaded catalogue.
+
+Two new development contracts failed before implementation and pass after. 142 development and 14 release checks pass. Dependency-free Node core and simulated UI event tests pass. A real Chromium browser was unavailable in the runner; Windows compilation, browser presentation, and in-game board export still require user verification.
 
 ## v0.6.70 terrain edits
 
