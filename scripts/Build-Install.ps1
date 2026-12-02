@@ -251,7 +251,7 @@ if ($PSCmdlet.ShouldProcess($dest, 'Install build outputs with rollback snapshot
     }
     finally { $installGate.Dispose() }
     try {
-        & (Join-Path $PSScriptRoot 'Install-ExternalEditor.ps1') -GameDir $GameDir -Dotnet $dotnetCommand.Source
+        & (Join-Path $PSScriptRoot 'Install-UnityEditor.ps1') -GameDir $GameDir
     }
-    catch { Write-Warning ("External editor build failed (framework installation succeeded): " + $_.Exception.Message) }
+    catch { Write-Warning ("Unity editor project copy failed (framework installation succeeded): " + $_.Exception.Message) }
 }

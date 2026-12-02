@@ -1,4 +1,4 @@
-# Battlemarked Mod Framework (BMF) — v0.6.72-alpha
+# Battlemarked Mod Framework (BMF) — v0.6.73-alpha
 
 ## First stable release automation
 
@@ -7,6 +7,18 @@ Development updates continue through the existing Mod Manager; no alpha release 
 The **Publish BMF v1.0.0** workflow checks the exact pushed commit, validates these declarations, and runs the release automation tests and .NET 8 core tests. Only a passing eligible commit can create the `v1.0.0` tag and first stable [GitHub Release](https://github.com/Matrixite/Battlemarked-Mod-Framework/releases). The release contains `Battlemarked-Mod-Framework-v1.0.0.zip` (the versioned source installer, including `Install-BMF.cmd`) and its `.sha256` checksum. The usual local BepInEx and SDK prerequisites still apply; no game assemblies or precompiled DLLs are included.
 
 The workflow never moves an existing tag or replaces an existing release. If publication fails, inspect the Actions logs and retry the failed run for the same commit; an existing draft or conflicting tag requires review. GitHub Actions must remain enabled with permission for the publication job to create repository tags and releases. Future stable versions beyond 1.0.0 are not covered by this first-release workflow.
+
+## v0.6.73 — Unity 3D external level editor
+
+The new companion is a real Unity 6 LTS project with C# runtime editing, mesh geometry, lighting, colliders, raycast tile selection and orbit/pan/zoom camera controls. It uses the existing schema-1 BMF JSON, including live board/catalogue exports. The project includes floor/void/blocked/elevation tools, walls, place/move/rotate/remove objects, solid-terrain intent, undo/redo, validation and save/load. The preview uses original geometric stand-ins rather than extracted native game models.
+
+After updating, find the project in:
+
+`<game folder>/BepInEx/config/BattlemarkedModFramework/BMF-LevelEditor/UnityEditor-v0.6.73/`
+
+Open this folder in Unity Hub using Unity 6 LTS (project targets 6000.0.34f1), or double-click Open-Unity-Editor.cmd if that exact editor is installed in the normal Hub location. Once scripts compile, choose **BMF > Play Level Editor**; use the Game view while playing. The BMF menu creates the dedicated scene and preview material, and includes a **Build Windows Standalone** command (requires Windows Build Support) and **Run Plan Self-Test**. In a standalone player, select or enter a JSON file path in its file panel.
+
+The updater copies the project after the normal DLL install and does not download, launch or build Unity. Previous HTML/WPF editors, saved plans, and game saves are left intact. No live level import is implemented yet.
 
 ## v0.6.72 — Native C# 3D external level editor
 

@@ -26,14 +26,30 @@ class ExternalEditorTests(unittest.TestCase):
         for token in ('Viewport3D','PerspectiveCamera','RayMeshGeometry3DHitTestResult','MouseWheel','Undo','Redo','OpenFileDialog','SaveFileDialog'):
             self.assertIn(token,view)
         installer=(ROOT/'scripts/Build-Install.ps1').read_text()
-        self.assertIn('Install-ExternalEditor.ps1',installer)
-        self.assertIn('External editor build failed',installer)
+        self.assertIn('Install-UnityEditor.ps1',installer)
+        self.assertIn('Unity editor project copy failed',installer)
     def test_companion_install_is_separate_and_preserves_files(self):
         script=(ROOT/'scripts/Build-Install.ps1').read_text()
-        self.assertLess(script.index('Installed to $dest'),script.index("Install-ExternalEditor.ps1"))
-        self.assertIn('catch { Write-Warning ("External editor build failed',script)
+        self.assertLess(script.index('Installed to $dest'),script.index("Install-UnityEditor.ps1"))
+        self.assertIn('catch { Write-Warning ("Unity editor project copy failed',script)
         companion=(ROOT/'scripts/Install-ExternalEditor.ps1').read_text()
         for token in ('Editor-v$version','-RedirectStandardOutput','--disable-build-servers','BMF.LevelEditor.exe','Move-Item -LiteralPath $stage'):
             self.assertIn(token,companion)
         self.assertNotIn('BepInEx\\plugins',companion)
         self.assertTrue((ROOT/'tools/LevelEditor3D.Tests/Program.cs').is_file())
+        unity=(ROOT/'scripts/Install-UnityEditor.ps1').read_text()
+        for token in ('UnityEditor-v$version','ProjectVersion.txt','Move-Item -LiteralPath $stage','Open-Unity-Editor.cmd'):
+            self.assertIn(token,unity)
+        self.assertNotIn('Start-Process',unity)
+    def test_unity_editor_uses_native_scene_and_keeps_schema(self):
+        unity=ROOT/'tools/UnityLevelEditor'
+        self.assertTrue((unity/'ProjectSettings/ProjectVersion.txt').is_file())
+        plan=(unity/'Assets/BMF/Runtime/LevelPlan.cs').read_text()
+        for token in ('bmf-level-plan','JsonUtility','ToggleWall','Paint','Move','Validate'):
+            self.assertIn(token,plan)
+        view=(unity/'Assets/BMF/Runtime/LevelEditorRuntime.cs').read_text()
+        for token in ('Camera','Physics.Raycast','MeshCollider','Quaternion.Euler','OnGUI','Undo','Redo','PlanIO.Open','PlanIO.Save'):
+            self.assertIn(token,view)
+        setup=(unity/'Assets/BMF/Editor/EditorSetup.cs').read_text()
+        for token in ('MenuItem','BuildPipeline.BuildPlayer','StandaloneWindows64','EditorSceneManager'):
+            self.assertIn(token,setup)

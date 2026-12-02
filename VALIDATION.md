@@ -1,4 +1,10 @@
-# v0.6.72-alpha validation
+# v0.6.73-alpha validation
+
+## v0.6.73 Unity companion
+
+Bundle an independent Unity 6 project and stage-copy authored files after transactional DLL installation. No Unity download/build/launch is performed by the updater; any companion copy failure only emits a warning. Preserve the schema-1 external plan format and read-only native export. A dedicated generated Unity scene contains the C# runtime; batched tile and wall meshes use MeshColliders, object raycasts preserve anchor identity, and separate selection meshes have explicit lifetime management. A Unity Editor menu creates the material/scene, plays, builds Windows standalone to an empty folder, and exercises schema/placement/round-trip self-tests.
+
+144 development and 14 release source checks pass. This runner has no Unity Editor or Unity runtime; real script compilation, scene generation, input, rendering, self-test, and Windows player build need testing in Unity. No distribution of native game assets or automatic import into the game occurs.
 
 ## v0.6.72 native C# editor
 
